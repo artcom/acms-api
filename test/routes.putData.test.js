@@ -63,7 +63,9 @@ describe("PUT routes", () => {
   })
 
   afterEach(async () => {
-    await new Promise((resolve) => server.close(resolve))
+    const closed = new Promise((resolve) => server.close(resolve))
+    server.closeAllConnections()
+    await closed
   })
 
   describe.each(["master", "branch"])("whole-tree write against branch %s", (branch) => {
