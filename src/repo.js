@@ -10,6 +10,8 @@ const Lock = require("./lock")
 
 const NEEDS_FETCH_TIMEOUT = 1000
 const QUERY_RETRY_DELAY = 10000
+const WHOLE_TREE_BRANCH_ERROR =
+  "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI."
 const CONFLICT_REGEXP = /(?:[^\r\n]*\n)?<<<<<<< ours[\s\S]*?>>>>>>> theirs(?:\n[^\r\n]*)?/g
 
 module.exports = class Repo {
@@ -83,7 +85,7 @@ module.exports = class Repo {
   }
 
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
-    return this.change(parentVersion, updateBranch, path, author, () => {
+    const changeFunc = () => {
       const targetDir = confineToWorkdir(this.repo.workdir(), path)
       const wanted = new Map()
       const requested = new Map()
@@ -117,6 +119,10 @@ module.exports = class Repo {
       for (const [key, content] of wanted) {
         fse.outputJsonSync(nodePath.join(targetDir, key), content, { spaces: 2 })
       }
+    }
+
+    return this.change(parentVersion, updateBranch, path, author, changeFunc, {
+      rejectBranch: true,
     })
   }
 
@@ -138,7 +144,7 @@ module.exports = class Repo {
     )
   }
 
-  async change(parentVersion, updateBranch, path, author, changeFunc) {
+  async change(parentVersion, updateBranch, path, author, changeFunc, { rejectBranch } = {}) {
     try {
       await this.lock.lock()
 
@@ -147,7 +153,12 @@ module.exports = class Repo {
         callbacks: this.fetchOpts.callbacks,
       })
 
-      const parentCommit = await getCommitByVersion(this.repo, parentVersion)
+      const { commit: parentCommit, isBranch } = await resolveVersion(this.repo, parentVersion)
+      if (rejectBranch && isBranch) {
+        const error = new Error(WHOLE_TREE_BRANCH_ERROR)
+        error.httpCode = 409
+        throw error
+      }
       const branchCommit = await getCommitForUpdateBranch(this.repo, updateBranch || parentVersion)
 
       await checkoutCommit(this.repo, parentCommit)
@@ -290,13 +301,22 @@ async function getCommitForUpdateBranch(repo, reference) {
   })
 }
 
-async function getCommitByVersion(repo, version) {
-  return repo
-    .getReferenceCommit(`refs/remotes/origin/${version}`)
-    .catch(() => repo.getCommit(version))
-    .catch(() => {
+// Resolves version to a commit, a branch name wins over a commit hash.
+async function resolveVersion(repo, version) {
+  try {
+    const commit = await repo.getReferenceCommit(`refs/remotes/origin/${version}`)
+    return { commit, isBranch: true }
+  } catch (error) {
+    try {
+      return { commit: await repo.getCommit(version), isBranch: false }
+    } catch (commitError) {
       throw new Error(`Branch or commit not found: '${version}'`)
-    })
+    }
+  }
+}
+
+async function getCommitByVersion(repo, version) {
+  return (await resolveVersion(repo, version)).commit
 }
 
 async function checkoutCommit(repo, commit) {

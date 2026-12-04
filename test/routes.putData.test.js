@@ -1,0 +1,145 @@
+const express = require("express")
+const { execFileSync } = require("child_process")
+const Repo = require("../src/repo")
+const routes = require("../src/routes")
+
+const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
+
+const EXPECTED_ERROR =
+  "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI."
+
+describe("PUT routes", () => {
+  let originRepoDir
+  let originRepoDirCopy
+  let masterCommitHash
+  let repo
+  let server
+  let baseUrl
+
+  const originRev = (ref) =>
+    execFileSync("git", ["rev-parse", ref], { cwd: originRepoDirCopy }).toString().trim()
+
+  const put = (path, body) =>
+    fetch(`${baseUrl}${path}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+
+  beforeAll(() => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commit } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    commit("rootFile.json", { foo: "bar" })
+    masterCommitHash = commit("dir/nestedFile1.json", { foo: "bar" })
+    git("push", "origin", "master")
+
+    git("branch", "branch")
+    git("checkout", "branch")
+    commit("dir/nestedFile2.json", { foo: "bar" })
+    git("push", "origin", "branch")
+  })
+
+  beforeEach(async () => {
+    originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+
+    const log = { info: jest.fn(), error: jest.fn() }
+    const app = express()
+    app.use(express.text({ type: "application/json" }))
+    app.use("/", routes(repo, log))
+
+    await new Promise((resolve) => {
+      server = app.listen(0, resolve)
+    })
+    baseUrl = `http://127.0.0.1:${server.address().port}`
+  })
+
+  afterEach(async () => {
+    const closed = new Promise((resolve) => server.close(resolve))
+    server.closeAllConnections()
+    await closed
+  })
+
+  describe.each(["master", "branch"])("whole-tree write against branch %s", (branch) => {
+    test("is rejected with 409 and creates no commit", async () => {
+      const masterBefore = originRev("master")
+      const branchBefore = originRev("branch")
+
+      const response = await put(`/${branch}`, { files: { rootFile: { foo: "baz" } } })
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: EXPECTED_ERROR })
+      expect(originRev("master")).toBe(masterBefore)
+      expect(originRev("branch")).toBe(branchBefore)
+    })
+  })
+
+  test("whole-tree write against a branch created on origin after init is rejected with 409", async () => {
+    const helperDir = createTempDir()
+    const { git, commit } = createGitFunctions(helperDir)
+    git("clone", originRepoDirCopy, helperDir)
+    git("checkout", "-b", "fresh")
+    commit("dir/nestedFile3.json", { foo: "bar" })
+    git("push", "origin", "fresh")
+
+    const masterBefore = originRev("master")
+    const freshBefore = originRev("fresh")
+
+    const response = await put("/fresh", { files: { rootFile: { foo: "baz" } } })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: EXPECTED_ERROR })
+    expect(originRev("master")).toBe(masterBefore)
+    expect(originRev("fresh")).toBe(freshBefore)
+
+    // the lock was released, so later requests still work
+    const next = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+    expect(next.status).toBe(200)
+  })
+
+  test("whole-tree write against a commit hash succeeds", async () => {
+    const files = { rootFile: { foo: "baz" }, "dir/nestedFile1": { foo: "bar" } }
+
+    const response = await put(`/${masterCommitHash}`, { files })
+
+    expect(response.status).toBe(200)
+    const newHash = response.headers.get("Git-Commit-Hash")
+    expect(newHash).toMatch(/^[0-9a-f]{40}$/)
+    const result = await repo.getData(newHash, "", true)
+    expect(result.data).toEqual(files)
+  })
+
+  test("whole-tree write against a commit hash still updates the branch as before", async () => {
+    const response = await put(`/${masterCommitHash}`, {
+      files: { rootFile: { foo: "baz" } },
+      updateBranch: "master",
+    })
+
+    const newHash = response.headers.get("Git-Commit-Hash")
+    expect(response.status).toBe(200)
+    expect(originRev("master")).toBe(newHash)
+  })
+
+  test("fileContent write against a branch succeeds", async () => {
+    const response = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+
+    expect(response.status).toBe(200)
+    const newHash = response.headers.get("Git-Commit-Hash")
+    const result = await repo.getData(newHash, "rootFile", false)
+    expect(result.data).toEqual({ foo: "baz" })
+  })
+
+  test("missing files and fileContent still gives 500", async () => {
+    const response = await put("/master", { author: "test" })
+
+    expect(response.status).toBe(500)
+  })
+})
