@@ -82,6 +82,29 @@ describe("PUT routes", () => {
     })
   })
 
+  test("whole-tree write against a branch created on origin after init is rejected with 409", async () => {
+    const helperDir = createTempDir()
+    const { git, commit } = createGitFunctions(helperDir)
+    git("clone", originRepoDirCopy, helperDir)
+    git("checkout", "-b", "fresh")
+    commit("dir/nestedFile3.json", { foo: "bar" })
+    git("push", "origin", "fresh")
+
+    const masterBefore = originRev("master")
+    const freshBefore = originRev("fresh")
+
+    const response = await put("/fresh", { files: { rootFile: { foo: "baz" } } })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: EXPECTED_ERROR })
+    expect(originRev("master")).toBe(masterBefore)
+    expect(originRev("fresh")).toBe(freshBefore)
+
+    // the lock was released, so later requests still work
+    const next = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+    expect(next.status).toBe(200)
+  })
+
   test("whole-tree write against a commit hash succeeds", async () => {
     const files = { rootFile: { foo: "baz" }, "dir/nestedFile1": { foo: "bar" } }
 

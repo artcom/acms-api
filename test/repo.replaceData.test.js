@@ -44,7 +44,7 @@ describe("replace Data", () => {
       "dir/nestedFile1": { foo: "bar" },
     }
 
-    const newCommitHash = await repo.replaceDirectory("master", "master", "", "test", files)
+    const newCommitHash = await repo.replaceDirectory(masterCommitHash, "master", "", "test", files)
     const commitHashResult = await repo.getData(newCommitHash, "", true)
     const masterResult = await repo.getData("master", "", true)
 
@@ -72,7 +72,7 @@ describe("replace Data", () => {
       nestedFile1: { foo: "baz" },
     }
 
-    const newCommitHash = await repo.replaceDirectory("master", "master", "dir", "test", files)
+    const newCommitHash = await repo.replaceDirectory(masterCommitHash, "master", "dir", "test", files)
     const commitHashResult = await repo.getData(newCommitHash, "dir", true)
     const masterResult = await repo.getData("master", "dir", true)
 
@@ -158,17 +158,13 @@ rootFile.json
 }`)
   })
 
-  test("replace files on master parent with undefined update branch", async () => {
-    const files = {
-      nestedFile1: { foo: "bar" },
-      nestedFile2: { foo: "baz" },
-    }
+  test("reject files on branch parent with 409", async () => {
+    const error = await repo
+      .replaceDirectory("master", "master", "dir", "test", { nestedFile1: { foo: "baz" } })
+      .catch((e) => e)
 
-    const newCommitHash = await repo.replaceDirectory("master", undefined, "dir", "test", files)
-    const commitHashResult = await repo.getData(newCommitHash, "dir", true)
-
-    expect(commitHashResult.data).toEqual(files)
-    expect(commitHashResult.commitHash).toEqual(newCommitHash)
+    expect(error.httpCode).toBe(409)
+    expect(error.message).toMatch(/^Outdated client/)
   })
 
   test("return error for commit hash parent with undefined update branch", async () => {
