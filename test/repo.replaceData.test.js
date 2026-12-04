@@ -223,6 +223,17 @@ describe("replace Data with differently formatted files", () => {
     expect(newCommitHash).toBe(rawCommitHash)
   })
 
+  test("treat a leading separator in a key like the key without it", async () => {
+    const files = {
+      "/fileA": { foo: "bar" },
+      "/fileB": { foo: "bar" },
+    }
+
+    const newCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", files)
+
+    expect(newCommitHash).toBe(rawCommitHash)
+  })
+
   test("merge unchanged file of old parent with changes in head", async () => {
     // head changes fileA
     const headHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", {

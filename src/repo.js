@@ -86,7 +86,10 @@ module.exports = class Repo {
     return this.change(parentVersion, updateBranch, path, author, () => {
       const targetDir = nodePath.join(this.repo.workdir(), path)
       const wanted = new Map(
-        Object.keys(files).map((file) => [nodePath.normalize(`${file}.json`), files[file]])
+        Object.keys(files).map((file) => [
+          nodePath.normalize(`${file}.json`).replace(/^[\\/]+/, ""),
+          files[file],
+        ])
       )
 
       // only touch files that differ, so unchanged files keep their bytes
