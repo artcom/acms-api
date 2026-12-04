@@ -82,6 +82,17 @@ module.exports = class Repo {
     }
   }
 
+  async isBranch(version) {
+    try {
+      await this.lock.lock()
+      return (await resolveVersion(this.repo, version)).isBranch
+    } catch (error) {
+      return false
+    } finally {
+      this.lock.unlock()
+    }
+  }
+
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
     return this.change(parentVersion, updateBranch, path, author, () => {
       const targetDir = confineToWorkdir(this.repo.workdir(), path)
@@ -290,13 +301,22 @@ async function getCommitForUpdateBranch(repo, reference) {
   })
 }
 
-async function getCommitByVersion(repo, version) {
-  return repo
-    .getReferenceCommit(`refs/remotes/origin/${version}`)
-    .catch(() => repo.getCommit(version))
-    .catch(() => {
+// Resolves version to a commit, a branch name wins over a commit hash.
+async function resolveVersion(repo, version) {
+  try {
+    const commit = await repo.getReferenceCommit(`refs/remotes/origin/${version}`)
+    return { commit, isBranch: true }
+  } catch (error) {
+    try {
+      return { commit: await repo.getCommit(version), isBranch: false }
+    } catch (commitError) {
       throw new Error(`Branch or commit not found: '${version}'`)
-    })
+    }
+  }
+}
+
+async function getCommitByVersion(repo, version) {
+  return (await resolveVersion(repo, version)).commit
 }
 
 async function checkoutCommit(repo, commit) {

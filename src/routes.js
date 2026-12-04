@@ -61,7 +61,7 @@ module.exports = function routes(repo, log) {
 
       let commitHash
       if (files) {
-        if (await isBranch(parentVersion)) {
+        if (await repo.isBranch(parentVersion)) {
           log.info({ parentVersion }, "Rejected whole-tree write against a branch")
           response.status(409).json({ error: WHOLE_TREE_BRANCH_ERROR })
           return
@@ -88,13 +88,6 @@ module.exports = function routes(repo, log) {
       log.error({ error })
       response.status(500).json({ error: error.message })
     }
-  }
-
-  function isBranch(version) {
-    return repo.repo.getReferenceCommit(`refs/remotes/origin/${version}`).then(
-      () => true,
-      () => false,
-    )
   }
 
   async function deleteData({ body, ip, params }, response) {
