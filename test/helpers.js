@@ -18,5 +18,12 @@ module.exports.createGitFunctions = (workingRepoDir) => {
     return git("log", "-n 1", "--pretty=format:%H")
   }
 
-  return { git, commit }
+  function commitRaw(filePath, rawContent) {
+    fse.outputFileSync(`${workingRepoDir}/${filePath}`, rawContent)
+    git("add", filePath)
+    git("commit", "--message", `Add ${filePath}`)
+    return git("log", "-n 1", "--pretty=format:%H")
+  }
+
+  return { git, commit, commitRaw }
 }

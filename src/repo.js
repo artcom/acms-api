@@ -1,6 +1,9 @@
 const fse = require("fs-extra")
+const JSON5 = require("json5")
 const Git = require("nodegit")
+const nodePath = require("path")
 const rimraf = require("rimraf")
+const { isDeepStrictEqual } = require("util")
 
 const Cache = require("./cache")
 const Lock = require("./lock")
@@ -81,11 +84,38 @@ module.exports = class Repo {
 
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
     return this.change(parentVersion, updateBranch, path, author, () => {
-      // clear directory first
-      rimraf.sync(`${this.repo.workdir()}${path}/*`)
-
+      const targetDir = confineToWorkdir(this.repo.workdir(), path)
+      const wanted = new Map()
+      const requested = new Map()
       for (const file of Object.keys(files)) {
-        fse.outputJsonSync(`${this.repo.workdir()}${path}/${file}.json`, files[file], { spaces: 2 })
+        const key = nodePath.normalize(`${file}.json`.replace(/^[\\/]+/, ""))
+        // reject escaping the target and dot entries, which the sync walk never touches
+        if (key.split(nodePath.sep).some((segment) => segment.startsWith("."))) {
+          throw new Error(`Invalid file path: '${file}'`)
+        }
+        // duplicates would silently drop data
+        if (wanted.has(key)) {
+          throw new Error(`Invalid file path: '${file}'`)
+        }
+        wanted.set(key, files[file])
+        requested.set(key, file)
+      }
+
+      // a key must not also be a directory of another key
+      for (const key of wanted.keys()) {
+        const segments = key.split(nodePath.sep)
+        for (let i = 1; i < segments.length; i++) {
+          if (wanted.has(segments.slice(0, i).join(nodePath.sep))) {
+            throw new Error(`Invalid file path: '${requested.get(key)}'`)
+          }
+        }
+      }
+
+      // only touch files that differ, so unchanged files keep their bytes
+      syncDirectory(targetDir, "", wanted)
+
+      for (const [key, content] of wanted) {
+        fse.outputJsonSync(nodePath.join(targetDir, key), content, { spaces: 2 })
       }
     })
   }
@@ -152,6 +182,101 @@ module.exports = class Repo {
       this.lock.unlock()
       throw error
     }
+  }
+}
+
+// Returns the target directory of path in workdir or throws if it may resolve outside of workdir
+// or into a dot entry.
+function confineToWorkdir(workdir, path) {
+  const targetDir = nodePath.join(workdir, path)
+  const relative = nodePath.relative(workdir, targetDir)
+  if (!isConfinedRelativePath(relative)) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  // refuse a symlinked target outright, even one pointing inside, as the walk would follow it
+  const targetStat = relative !== "" && lstatOrNull(targetDir)
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  // symlinked ancestors must resolve inside workdir and not into a dot entry,
+  // a missing target is created by the writes
+  let existing = targetDir
+  while (!lstatOrNull(existing)) {
+    existing = nodePath.dirname(existing)
+  }
+
+  const realWorkdir = fse.realpathSync(workdir)
+  let realExisting
+  try {
+    realExisting = fse.realpathSync(existing)
+  } catch (error) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+  if (!isConfinedRelativePath(nodePath.relative(realWorkdir, realExisting))) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  return targetDir
+}
+
+// rejects escaping the workdir and dot entries like .git, which the sync walk must never empty
+function isConfinedRelativePath(relative) {
+  return (
+    !nodePath.isAbsolute(relative) &&
+    !relative.split(nodePath.sep).some((segment) => segment.startsWith("."))
+  )
+}
+
+function lstatOrNull(path) {
+  try {
+    return fse.lstatSync(path)
+  } catch (error) {
+    return null
+  }
+}
+
+// Walks dir (relative to targetDir), deletes files that are not wanted and rewrites changed ones.
+// Only regular files are kept; symlinks and directories named like a wanted key are removed
+// so the key is written as a new regular file.
+// Handled keys are removed from wanted, the remaining ones are new files.
+function syncDirectory(targetDir, dir, wanted) {
+  const absDir = nodePath.join(targetDir, dir)
+  if (!fse.existsSync(absDir)) {
+    return
+  }
+
+  for (const entry of fse.readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) {
+      continue
+    }
+
+    const key = nodePath.join(dir, entry.name)
+    const absPath = nodePath.join(targetDir, key)
+
+    if (entry.isDirectory() && !wanted.has(key)) {
+      syncDirectory(targetDir, key, wanted)
+      // prune emptied subdirectories, but never the target itself
+      if (fse.readdirSync(absPath).length === 0) {
+        fse.removeSync(absPath)
+      }
+    } else if (entry.isFile() && entry.name.endsWith(".json") && wanted.has(key)) {
+      if (!hasSameContent(absPath, wanted.get(key))) {
+        fse.outputJsonSync(absPath, wanted.get(key), { spaces: 2 })
+      }
+      wanted.delete(key)
+    } else {
+      fse.removeSync(absPath)
+    }
+  }
+}
+
+function hasSameContent(filePath, content) {
+  try {
+    return isDeepStrictEqual(JSON5.parse(fse.readFileSync(filePath, "utf-8")), content)
+  } catch (error) {
+    return false
   }
 }
 

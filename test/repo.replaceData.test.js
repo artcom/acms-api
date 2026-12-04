@@ -1,3 +1,5 @@
+const fse = require("fs-extra")
+const nodePath = require("path")
 const Repo = require("../src/repo")
 
 const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
@@ -179,5 +181,496 @@ rootFile.json
       .replaceDirectory(masterCommitHash, undefined, "", "test", files)
       .catch((e) => e)
     expect(error.message).toBe("Invalid or missing update branch")
+  })
+})
+
+describe("replace Data with differently formatted files", () => {
+  let repo
+  let originRepoDir
+  let rawCommitHash
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir() // bare origin repo
+    const helperRepoDir = createTempDir() // used to push test data into the bare origin repo
+
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    // 4 spaces indentation, no final newline
+    commitRaw("fileA.json", '{\n    "foo": "bar"\n}')
+    // JSON5 syntax
+    rawCommitHash = commitRaw("fileB.json", "{ foo: 'bar', }\n")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("return parent hash when only formatting differs", async () => {
+    const files = {
+      fileA: { foo: "bar" },
+      fileB: { foo: "bar" },
+    }
+
+    const newCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", files)
+
+    expect(newCommitHash).toBe(rawCommitHash)
+  })
+
+  test("treat a leading separator in a key like the key without it", async () => {
+    const files = {
+      "/fileA": { foo: "bar" },
+      "/fileB": { foo: "bar" },
+    }
+
+    const newCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", files)
+
+    expect(newCommitHash).toBe(rawCommitHash)
+  })
+
+  test("merge unchanged file of old parent with changes in head", async () => {
+    // head changes fileA
+    const headHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "changed" },
+      fileB: { foo: "bar" },
+    })
+
+    // client on old parent re-sends fileA unchanged and changes fileB
+    const mergeCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "bar" },
+      fileB: { foo: "changed" },
+    })
+
+    expect(mergeCommitHash).not.toBe(headHash)
+    const { data } = await repo.getData(mergeCommitHash, "", true)
+    expect(data).toEqual({
+      fileA: { foo: "changed" },
+      fileB: { foo: "changed" },
+    })
+  })
+
+  test("return merge conflict error when old parent deletes file changed in head", async () => {
+    await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "changed" },
+      fileB: { foo: "bar" },
+    })
+
+    const error = await repo
+      .replaceDirectory(rawCommitHash, "master", "", "test", { fileB: { foo: "bar" } })
+      .catch((e) => e)
+
+    expect(error.message).toMatch(/^Merge conflict/)
+  })
+})
+
+describe("replace Data with existing directory content", () => {
+  const { execFileSync } = require("child_process")
+  const KEEP_RAW = '{\n    "foo": "bar"\n}'
+  let repo
+  let originRepoDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+  const listTree = (hash) =>
+    execFileSync("git", ["ls-tree", "-r", "--name-only", hash], { cwd: repo.path, stdio: "pipe" })
+      .toString()
+      .split("\n")
+      .filter(Boolean)
+      .sort()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    commitRaw("out.json", '{ "out": 1 }')
+    commitRaw("notes.txt", "root notes")
+    commitRaw("other/o.json", '{ "o": 1 }')
+    commitRaw("dir/keep.json", KEEP_RAW)
+    commitRaw("dir/change.json", '{ "foo": "bar" }')
+    commitRaw("dir/gone.json", '{ "foo": "bar" }')
+    commitRaw("dir/sub/gone.json", '{ "foo": "bar" }')
+    commitRaw("dir/sub2/stay.json", '{ "foo": "bar" }')
+    commitRaw("dir/bad.json", "{ this is not json")
+    commitRaw("dir/readme.txt", "text")
+    commitRaw("dir/.hidden", "secret")
+    parentHash = commitRaw("dir/.dotdir/y.json", '{ "y": 1 }')
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  const dirFiles = () => ({
+    keep: { foo: "bar" },
+    change: { foo: "bar" },
+    bad: { foo: "fixed" },
+    "sub2/stay": { foo: "bar" },
+  })
+
+  test("keep exact bytes of unchanged file when another file changes", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      ...dirFiles(),
+      change: { foo: "changed" },
+    })
+
+    expect(hash).not.toBe(parentHash)
+    expect(gitShow(`${hash}:dir/keep.json`)).toBe(KEEP_RAW)
+    expect(JSON.parse(gitShow(`${hash}:dir/change.json`))).toEqual({ foo: "changed" })
+    expect(gitShow(`${hash}:dir/change.json`)).toBe('{\n  "foo": "changed"\n}\n')
+  })
+
+  test.each(["../out", "a/../../x", "/../x"])(
+    "reject key %s that escapes the target and write nothing",
+    async (file) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", "dir", "test", { ...dirFiles(), [file]: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(fse.existsSync(`${repo.path}/x.json`)).toBe(false)
+      expect(fse.readFileSync(`${repo.path}/out.json`, "utf-8")).toBe('{ "out": 1 }')
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
+  test.each([
+    ["..", () => ".."],
+    ["../<sibling>", (sibling) => `../${sibling}`],
+    ["dir/../../<sibling>", (sibling) => `dir/../../${sibling}`],
+  ])("reject target %s that escapes the working directory and write nothing", async (_, toPath) => {
+    // a sibling of the working directory, as both are created in the same temp directory
+    const siblingDir = createTempDir()
+    fse.writeFileSync(`${siblingDir}/sentinel.txt`, "outside")
+    const path = toPath(nodePath.basename(siblingDir))
+
+    const error = await repo
+      .replaceDirectory(parentHash, "master", path, "test", dirFiles())
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe(`Invalid path: '${path}'`)
+    expect(fse.readFileSync(`${siblingDir}/sentinel.txt`, "utf-8")).toBe("outside")
+    expect(fse.existsSync(`${siblingDir}/keep.json`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+  })
+
+  test.each([".git", ".git/refs", "dir/.dotdir", "dir/.hidden"])(
+    "reject target %s that addresses a dot entry and write nothing",
+    async (path) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", path, "test", dirFiles())
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(fse.existsSync(`${repo.path}/.git/HEAD`)).toBe(true)
+      expect(fse.existsSync(`${repo.path}/.git/refs`)).toBe(true)
+      expect(fse.readFileSync(`${repo.path}/dir/.dotdir/y.json`, "utf-8")).toBe('{ "y": 1 }')
+      expect(fse.readFileSync(`${repo.path}/dir/.hidden`, "utf-8")).toBe("secret")
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
+  test.each([".git/x", ".hidden", "", "a/", "sub/.git/x"])(
+    "reject key '%s' that addresses a dot entry and write nothing",
+    async (file) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", "dir", "test", { ...dirFiles(), [file]: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(fse.existsSync(`${repo.path}/dir/.git`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/.hidden.json`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/.json`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/sub/.git`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
+  test.each([
+    ["a", "a.json/b", "a.json/b"],
+    ["a.json/b", "a", "a.json/b"],
+    ["a", "a/../a", "a/../a"],
+  ])("reject keys %s and %s that conflict and write nothing", async (first, second, offending) => {
+    const error = await repo
+      .replaceDirectory(parentHash, "master", "dir", "test", {
+        ...dirFiles(),
+        [first]: { n: 1 },
+        [second]: { n: 2 },
+      })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe(`Invalid file path: '${offending}'`)
+    expect(fse.existsSync(`${repo.path}/dir/a.json`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+  })
+
+  test("delete missing files, also in subdirectory, and prune emptied directories", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    const tree = listTree(hash)
+    expect(tree).not.toContain("dir/gone.json")
+    expect(tree).not.toContain("dir/sub/gone.json")
+    expect(tree).toContain("dir/sub2/stay.json")
+    expect(fse.existsSync(`${repo.path}/dir/sub`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir`)).toBe(true)
+  })
+
+  test("delete non-json files in target", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(listTree(hash)).not.toContain("dir/readme.txt")
+  })
+
+  test("overwrite existing file with invalid JSON", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(gitShow(`${hash}:dir/bad.json`)).toBe('{\n  "foo": "fixed"\n}\n')
+  })
+
+  test("leave dot entries and files outside target untouched", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(listTree(hash)).toEqual(
+      [
+        "dir/.dotdir/y.json",
+        "dir/.hidden",
+        "dir/bad.json",
+        "dir/change.json",
+        "dir/keep.json",
+        "dir/sub2/stay.json",
+        "notes.txt",
+        "other/o.json",
+        "out.json",
+      ].sort()
+    )
+    expect(gitShow(`${hash}:dir/.hidden`)).toBe("secret")
+    expect(gitShow(`${hash}:dir/.dotdir/y.json`)).toBe('{ "y": 1 }')
+    expect(gitShow(`${hash}:out.json`)).toBe('{ "out": 1 }')
+    expect(gitShow(`${hash}:notes.txt`)).toBe("root notes")
+  })
+
+  test("create new file with parent directories", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      ...dirFiles(),
+      "new/deep/file": { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/new/deep/file.json`))).toEqual({ n: 1 })
+  })
+
+  test("target empty string and dir behave the same", async () => {
+    const viaDir = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    const rootFiles = {
+      out: { out: 1 },
+      "other/o": { o: 1 },
+      "dir/keep": { foo: "bar" },
+      "dir/change": { foo: "bar" },
+      "dir/bad": { foo: "fixed" },
+      "dir/sub2/stay": { foo: "bar" },
+    }
+    const viaRoot = await repo.replaceDirectory(parentHash, "master", "", "test", rootFiles)
+
+    // root target also removes the non-json root file, dir target leaves it
+    expect(listTree(viaDir)).toContain("notes.txt")
+    expect(listTree(viaRoot)).not.toContain("notes.txt")
+    expect(listTree(viaRoot).filter((f) => f !== "notes.txt")).toEqual(
+      listTree(viaDir).filter((f) => f !== "notes.txt")
+    )
+    expect(gitShow(`${viaRoot}:dir/keep.json`)).toBe(KEEP_RAW)
+    expect(gitShow(`${viaRoot}:dir/bad.json`)).toBe(gitShow(`${viaDir}:dir/bad.json`))
+  })
+})
+
+describe("replace Data with directory named like a wanted file", () => {
+  const { execFileSync } = require("child_process")
+  let repo
+  let originRepoDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    parentHash = commitRaw("dir/a.json/.keep", "keep")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("replace directory entry named like a wanted file", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      a: { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/a.json`))).toEqual({ n: 1 })
+  })
+})
+
+describe("replace Data with symlinks in target", () => {
+  const { execFileSync } = require("child_process")
+  let repo
+  let originRepoDir
+  let outsideDir
+  let outsideTargetDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    outsideDir = createTempDir()
+    outsideTargetDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    fse.writeFileSync(`${outsideDir}/secret.json`, '{ "outside": true }')
+    fse.outputFileSync(`${outsideTargetDir}/sub/secret.json`, '{ "outside": true }')
+    fse.writeFileSync(`${outsideTargetDir}/notes.txt`, "outside notes")
+    commitRaw("dir/other.json", '{ "o": 1 }')
+    fse.symlinkSync(`${outsideDir}/secret.json`, `${helperRepoDir}/dir/linked.json`)
+    fse.symlinkSync(`${outsideDir}/missing.json`, `${helperRepoDir}/dir/dangling.json`)
+    fse.symlinkSync(outsideTargetDir, `${helperRepoDir}/linkedDir`)
+    fse.symlinkSync(".git", `${helperRepoDir}/dotLink`)
+    fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
+    git("add", "dir/linked.json", "dir/dangling.json", "linkedDir", "dotLink", "insideLink")
+    git("commit", "--message", "Add symlinks")
+    parentHash = git("log", "-n", "1", "--pretty=format:%H")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("replace symlinks with regular files and leave their targets untouched", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      other: { o: 1 },
+      linked: { n: 1 },
+      dangling: { n: 2 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/linked.json`))).toEqual({ n: 1 })
+    expect(JSON.parse(gitShow(`${hash}:dir/dangling.json`))).toEqual({ n: 2 })
+    expect(fse.readFileSync(`${outsideDir}/secret.json`, "utf-8")).toBe('{ "outside": true }')
+    expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
+  })
+
+  test.each(["linkedDir", "linkedDir/sub"])(
+    "reject target %s through a symlinked directory and leave the outside files untouched",
+    async (path) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", path, "test", { a: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(fse.readFileSync(`${outsideTargetDir}/sub/secret.json`, "utf-8")).toBe(
+        '{ "outside": true }'
+      )
+      expect(fse.readFileSync(`${outsideTargetDir}/notes.txt`, "utf-8")).toBe("outside notes")
+      expect(fse.existsSync(`${outsideTargetDir}/a.json`)).toBe(false)
+      expect(fse.existsSync(`${outsideTargetDir}/sub/a.json`)).toBe(false)
+    }
+  )
+
+  test("reject target through a symlinked directory resolving into a dot entry", async () => {
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+    const error = await repo
+      .replaceDirectory(parentHash, "master", "dotLink/refs", "test", { a: { n: 1 } })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe("Invalid path: 'dotLink/refs'")
+    expect(refsBefore.length).toBeGreaterThan(0)
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+  })
+
+  test("accept target through a symlinked directory resolving inside", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "insideLink/new", "test", {
+      a: { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/new/a.json`))).toEqual({ n: 1 })
+  })
+})
+
+describe("replace Data with JSON5 comments in existing file", () => {
+  const { execFileSync } = require("child_process")
+  const RAW = "{\n  // comment\n  /* block */ foo: 'bar', // trailing\n}\n"
+  let repo
+  let originRepoDir
+  let parentHash
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    parentHash = commitRaw("commented.json", RAW)
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("keep bytes of file with comments when content is equal", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "", "test", {
+      commented: { foo: "bar" },
+    })
+
+    expect(hash).toBe(parentHash)
+    const shown = execFileSync("git", ["show", `${hash}:commented.json`], { cwd: repo.path })
+    expect(shown.toString()).toBe(RAW)
   })
 })
