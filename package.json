@@ -22,7 +22,7 @@
     "cors": "^2.8.6",
     "express": "^4.22.3",
     "fs-extra": "^10.1.0",
-    "json5": "^2.2.1",
+    "json5": "^2.2.3",
     "lodash.camelcase": "^4.3.0",
     "lodash.get": "^4.4.2",
     "lodash.isplainobject": "^4.0.6",
