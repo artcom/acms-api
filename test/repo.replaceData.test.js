@@ -1,4 +1,5 @@
 const fse = require("fs-extra")
+const nodePath = require("path")
 const Repo = require("../src/repo")
 
 const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
@@ -350,6 +351,44 @@ describe("replace Data with existing directory content", () => {
     }
   )
 
+  test.each([
+    ["..", () => ".."],
+    ["../<sibling>", (sibling) => `../${sibling}`],
+    ["dir/../../<sibling>", (sibling) => `dir/../../${sibling}`],
+  ])("reject target %s that escapes the working directory and write nothing", async (_, toPath) => {
+    // a sibling of the working directory, as both are created in the same temp directory
+    const siblingDir = createTempDir()
+    fse.writeFileSync(`${siblingDir}/sentinel.txt`, "outside")
+    const path = toPath(nodePath.basename(siblingDir))
+
+    const error = await repo
+      .replaceDirectory(parentHash, "master", path, "test", dirFiles())
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe(`Invalid path: '${path}'`)
+    expect(fse.readFileSync(`${siblingDir}/sentinel.txt`, "utf-8")).toBe("outside")
+    expect(fse.existsSync(`${siblingDir}/keep.json`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+  })
+
+  test.each([".git", ".git/refs", "dir/.dotdir", "dir/.hidden"])(
+    "reject target %s that addresses a dot entry and write nothing",
+    async (path) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", path, "test", dirFiles())
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(fse.existsSync(`${repo.path}/.git/HEAD`)).toBe(true)
+      expect(fse.existsSync(`${repo.path}/.git/refs`)).toBe(true)
+      expect(fse.readFileSync(`${repo.path}/dir/.dotdir/y.json`, "utf-8")).toBe('{ "y": 1 }')
+      expect(fse.readFileSync(`${repo.path}/dir/.hidden`, "utf-8")).toBe("secret")
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
   test.each([".git/x", ".hidden", "", "a/", "sub/.git/x"])(
     "reject key '%s' that addresses a dot entry and write nothing",
     async (file) => {
@@ -507,6 +546,7 @@ describe("replace Data with symlinks in target", () => {
   let repo
   let originRepoDir
   let outsideDir
+  let outsideTargetDir
   let parentHash
 
   const gitShow = (spec) =>
@@ -515,6 +555,7 @@ describe("replace Data with symlinks in target", () => {
   beforeAll(async () => {
     originRepoDir = createTempDir()
     outsideDir = createTempDir()
+    outsideTargetDir = createTempDir()
     const helperRepoDir = createTempDir()
     const { git, commitRaw } = createGitFunctions(helperRepoDir)
 
@@ -522,10 +563,15 @@ describe("replace Data with symlinks in target", () => {
     git("clone", originRepoDir, helperRepoDir)
 
     fse.writeFileSync(`${outsideDir}/secret.json`, '{ "outside": true }')
+    fse.outputFileSync(`${outsideTargetDir}/sub/secret.json`, '{ "outside": true }')
+    fse.writeFileSync(`${outsideTargetDir}/notes.txt`, "outside notes")
     commitRaw("dir/other.json", '{ "o": 1 }')
     fse.symlinkSync(`${outsideDir}/secret.json`, `${helperRepoDir}/dir/linked.json`)
     fse.symlinkSync(`${outsideDir}/missing.json`, `${helperRepoDir}/dir/dangling.json`)
-    git("add", "dir/linked.json", "dir/dangling.json")
+    fse.symlinkSync(outsideTargetDir, `${helperRepoDir}/linkedDir`)
+    fse.symlinkSync(".git", `${helperRepoDir}/dotLink`)
+    fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
+    git("add", "dir/linked.json", "dir/dangling.json", "linkedDir", "dotLink", "insideLink")
     git("commit", "--message", "Add symlinks")
     parentHash = git("log", "-n", "1", "--pretty=format:%H")
     git("push", "origin", "master")
@@ -550,6 +596,44 @@ describe("replace Data with symlinks in target", () => {
     expect(JSON.parse(gitShow(`${hash}:dir/dangling.json`))).toEqual({ n: 2 })
     expect(fse.readFileSync(`${outsideDir}/secret.json`, "utf-8")).toBe('{ "outside": true }')
     expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
+  })
+
+  test.each(["linkedDir", "linkedDir/sub"])(
+    "reject target %s through a symlinked directory and leave the outside files untouched",
+    async (path) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", path, "test", { a: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(fse.readFileSync(`${outsideTargetDir}/sub/secret.json`, "utf-8")).toBe(
+        '{ "outside": true }'
+      )
+      expect(fse.readFileSync(`${outsideTargetDir}/notes.txt`, "utf-8")).toBe("outside notes")
+      expect(fse.existsSync(`${outsideTargetDir}/a.json`)).toBe(false)
+      expect(fse.existsSync(`${outsideTargetDir}/sub/a.json`)).toBe(false)
+    }
+  )
+
+  test("reject target through a symlinked directory resolving into a dot entry", async () => {
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+    const error = await repo
+      .replaceDirectory(parentHash, "master", "dotLink/refs", "test", { a: { n: 1 } })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe("Invalid path: 'dotLink/refs'")
+    expect(refsBefore.length).toBeGreaterThan(0)
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+  })
+
+  test("accept target through a symlinked directory resolving inside", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "insideLink/new", "test", {
+      a: { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/new/a.json`))).toEqual({ n: 1 })
   })
 })
 

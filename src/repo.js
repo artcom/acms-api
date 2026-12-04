@@ -84,7 +84,7 @@ module.exports = class Repo {
 
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
     return this.change(parentVersion, updateBranch, path, author, () => {
-      const targetDir = nodePath.join(this.repo.workdir(), path)
+      const targetDir = confineToWorkdir(this.repo.workdir(), path)
       const wanted = new Map()
       const requested = new Map()
       for (const file of Object.keys(files)) {
@@ -182,6 +182,58 @@ module.exports = class Repo {
       this.lock.unlock()
       throw error
     }
+  }
+}
+
+// Returns the target directory of path in workdir or throws if it may resolve outside of workdir
+// or into a dot entry.
+function confineToWorkdir(workdir, path) {
+  const targetDir = nodePath.join(workdir, path)
+  const relative = nodePath.relative(workdir, targetDir)
+  if (!isConfinedRelativePath(relative)) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  // refuse a symlinked target outright, even one pointing inside, as the walk would follow it
+  const targetStat = relative !== "" && lstatOrNull(targetDir)
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  // symlinked ancestors must resolve inside workdir and not into a dot entry,
+  // a missing target is created by the writes
+  let existing = targetDir
+  while (!lstatOrNull(existing)) {
+    existing = nodePath.dirname(existing)
+  }
+
+  const realWorkdir = fse.realpathSync(workdir)
+  let realExisting
+  try {
+    realExisting = fse.realpathSync(existing)
+  } catch (error) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+  if (!isConfinedRelativePath(nodePath.relative(realWorkdir, realExisting))) {
+    throw new Error(`Invalid path: '${path}'`)
+  }
+
+  return targetDir
+}
+
+// rejects escaping the workdir and dot entries like .git, which the sync walk must never empty
+function isConfinedRelativePath(relative) {
+  return (
+    !nodePath.isAbsolute(relative) &&
+    !relative.split(nodePath.sep).some((segment) => segment.startsWith("."))
+  )
+}
+
+function lstatOrNull(path) {
+  try {
+    return fse.lstatSync(path)
+  } catch (error) {
+    return null
   }
 }
 
