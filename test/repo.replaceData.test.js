@@ -181,3 +181,78 @@ rootFile.json
     expect(error.message).toBe("Invalid or missing update branch")
   })
 })
+
+describe("replace Data with differently formatted files", () => {
+  let repo
+  let originRepoDir
+  let rawCommitHash
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir() // bare origin repo
+    const helperRepoDir = createTempDir() // used to push test data into the bare origin repo
+
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    // 4 spaces indentation, no final newline
+    commitRaw("fileA.json", '{\n    "foo": "bar"\n}')
+    // JSON5 syntax
+    rawCommitHash = commitRaw("fileB.json", "{ foo: 'bar', }\n")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("return parent hash when only formatting differs", async () => {
+    const files = {
+      fileA: { foo: "bar" },
+      fileB: { foo: "bar" },
+    }
+
+    const newCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", files)
+
+    expect(newCommitHash).toBe(rawCommitHash)
+  })
+
+  test("merge unchanged file of old parent with changes in head", async () => {
+    // head changes fileA
+    const headHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "changed" },
+      fileB: { foo: "bar" },
+    })
+
+    // client on old parent re-sends fileA unchanged and changes fileB
+    const mergeCommitHash = await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "bar" },
+      fileB: { foo: "changed" },
+    })
+
+    expect(mergeCommitHash).not.toBe(headHash)
+    const { data } = await repo.getData(mergeCommitHash, "", true)
+    expect(data).toEqual({
+      fileA: { foo: "changed" },
+      fileB: { foo: "changed" },
+    })
+  })
+
+  test("return merge conflict error when old parent deletes file changed in head", async () => {
+    await repo.replaceDirectory(rawCommitHash, "master", "", "test", {
+      fileA: { foo: "changed" },
+      fileB: { foo: "bar" },
+    })
+
+    const error = await repo
+      .replaceDirectory(rawCommitHash, "master", "", "test", { fileB: { foo: "bar" } })
+      .catch((e) => e)
+
+    expect(error.message).toMatch(/^Merge conflict/)
+  })
+})
