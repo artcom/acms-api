@@ -85,12 +85,14 @@ module.exports = class Repo {
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
     return this.change(parentVersion, updateBranch, path, author, () => {
       const targetDir = nodePath.join(this.repo.workdir(), path)
-      const wanted = new Map(
-        Object.keys(files).map((file) => [
-          nodePath.normalize(`${file}.json`).replace(/^[\\/]+/, ""),
-          files[file],
-        ])
-      )
+      const wanted = new Map()
+      for (const file of Object.keys(files)) {
+        const key = nodePath.normalize(`${file}.json`.replace(/^[\\/]+/, ""))
+        if (key.startsWith(`..${nodePath.sep}`)) {
+          throw new Error(`Invalid file path: '${file}'`)
+        }
+        wanted.set(key, files[file])
+      }
 
       // only touch files that differ, so unchanged files keep their bytes
       syncDirectory(targetDir, "", wanted)

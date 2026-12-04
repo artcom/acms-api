@@ -335,6 +335,21 @@ describe("replace Data with existing directory content", () => {
     expect(gitShow(`${hash}:dir/change.json`)).toBe('{\n  "foo": "changed"\n}\n')
   })
 
+  test.each(["../out", "a/../../x", "/../x"])(
+    "reject key %s that escapes the target and write nothing",
+    async (file) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", "dir", "test", { ...dirFiles(), [file]: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(fse.existsSync(`${repo.path}/x.json`)).toBe(false)
+      expect(fse.readFileSync(`${repo.path}/out.json`, "utf-8")).toBe('{ "out": 1 }')
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
   test("delete missing files, also in subdirectory, and prune emptied directories", async () => {
     const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
 
