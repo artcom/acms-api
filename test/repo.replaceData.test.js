@@ -516,3 +516,41 @@ describe("replace Data with symlinks in target", () => {
     expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
   })
 })
+
+describe("replace Data with JSON5 comments in existing file", () => {
+  const { execFileSync } = require("child_process")
+  const RAW = "{\n  // comment\n  /* block */ foo: 'bar', // trailing\n}\n"
+  let repo
+  let originRepoDir
+  let parentHash
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    parentHash = commitRaw("commented.json", RAW)
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("keep bytes of file with comments when content is equal", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "", "test", {
+      commented: { foo: "bar" },
+    })
+
+    expect(hash).toBe(parentHash)
+    const shown = execFileSync("git", ["show", `${hash}:commented.json`], { cwd: repo.path })
+    expect(shown.toString()).toBe(RAW)
+  })
+})
