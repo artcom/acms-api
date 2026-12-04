@@ -1,6 +1,9 @@
 const fse = require("fs-extra")
+const JSON5 = require("json5")
 const Git = require("nodegit")
+const nodePath = require("path")
 const rimraf = require("rimraf")
+const { isDeepStrictEqual } = require("util")
 
 const Cache = require("./cache")
 const Lock = require("./lock")
@@ -81,11 +84,16 @@ module.exports = class Repo {
 
   async replaceDirectory(parentVersion, updateBranch, path, author, files) {
     return this.change(parentVersion, updateBranch, path, author, () => {
-      // clear directory first
-      rimraf.sync(`${this.repo.workdir()}${path}/*`)
+      const targetDir = nodePath.join(this.repo.workdir(), path)
+      const wanted = new Map(
+        Object.keys(files).map((file) => [nodePath.join(`${file}.json`), files[file]])
+      )
 
-      for (const file of Object.keys(files)) {
-        fse.outputJsonSync(`${this.repo.workdir()}${path}/${file}.json`, files[file], { spaces: 2 })
+      // only touch files that differ, so unchanged files keep their bytes
+      syncDirectory(targetDir, "", wanted)
+
+      for (const [key, content] of wanted) {
+        fse.outputJsonSync(nodePath.join(targetDir, key), content, { spaces: 2 })
       }
     })
   }
@@ -152,6 +160,47 @@ module.exports = class Repo {
       this.lock.unlock()
       throw error
     }
+  }
+}
+
+// Walks dir (relative to targetDir), deletes files that are not wanted and rewrites changed ones.
+// Handled keys are removed from wanted, the remaining ones are new files.
+function syncDirectory(targetDir, dir, wanted) {
+  const absDir = nodePath.join(targetDir, dir)
+  if (!fse.existsSync(absDir)) {
+    return
+  }
+
+  for (const entry of fse.readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) {
+      continue
+    }
+
+    const key = nodePath.join(dir, entry.name)
+    const absPath = nodePath.join(targetDir, key)
+
+    if (entry.isDirectory()) {
+      syncDirectory(targetDir, key, wanted)
+      // prune emptied subdirectories, but never the target itself
+      if (fse.readdirSync(absPath).length === 0) {
+        fse.removeSync(absPath)
+      }
+    } else if (entry.name.endsWith(".json") && wanted.has(key)) {
+      if (!hasSameContent(absPath, wanted.get(key))) {
+        fse.outputJsonSync(absPath, wanted.get(key), { spaces: 2 })
+      }
+      wanted.delete(key)
+    } else {
+      fse.removeSync(absPath)
+    }
+  }
+}
+
+function hasSameContent(filePath, content) {
+  try {
+    return isDeepStrictEqual(JSON5.parse(fse.readFileSync(filePath, "utf-8")), content)
+  } catch (error) {
+    return false
   }
 }
 
