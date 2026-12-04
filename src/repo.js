@@ -164,6 +164,8 @@ module.exports = class Repo {
 }
 
 // Walks dir (relative to targetDir), deletes files that are not wanted and rewrites changed ones.
+// Only regular files are kept; symlinks and directories named like a wanted key are removed
+// so the key is written as a new regular file.
 // Handled keys are removed from wanted, the remaining ones are new files.
 function syncDirectory(targetDir, dir, wanted) {
   const absDir = nodePath.join(targetDir, dir)
@@ -185,7 +187,7 @@ function syncDirectory(targetDir, dir, wanted) {
       if (fse.readdirSync(absPath).length === 0) {
         fse.removeSync(absPath)
       }
-    } else if (!entry.isDirectory() && entry.name.endsWith(".json") && wanted.has(key)) {
+    } else if (entry.isFile() && entry.name.endsWith(".json") && wanted.has(key)) {
       if (!hasSameContent(absPath, wanted.get(key))) {
         fse.outputJsonSync(absPath, wanted.get(key), { spaces: 2 })
       }

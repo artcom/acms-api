@@ -439,3 +439,54 @@ describe("replace Data with directory named like a wanted file", () => {
     expect(JSON.parse(gitShow(`${hash}:dir/a.json`))).toEqual({ n: 1 })
   })
 })
+
+describe("replace Data with symlinks in target", () => {
+  const { execFileSync } = require("child_process")
+  let repo
+  let originRepoDir
+  let outsideDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    outsideDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    fse.writeFileSync(`${outsideDir}/secret.json`, '{ "outside": true }')
+    commitRaw("dir/other.json", '{ "o": 1 }')
+    fse.symlinkSync(`${outsideDir}/secret.json`, `${helperRepoDir}/dir/linked.json`)
+    fse.symlinkSync(`${outsideDir}/missing.json`, `${helperRepoDir}/dir/dangling.json`)
+    git("add", "dir/linked.json", "dir/dangling.json")
+    git("commit", "--message", "Add symlinks")
+    parentHash = git("log", "-n", "1", "--pretty=format:%H")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("replace symlinks with regular files and leave their targets untouched", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      other: { o: 1 },
+      linked: { n: 1 },
+      dangling: { n: 2 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/linked.json`))).toEqual({ n: 1 })
+    expect(JSON.parse(gitShow(`${hash}:dir/dangling.json`))).toEqual({ n: 2 })
+    expect(fse.readFileSync(`${outsideDir}/secret.json`, "utf-8")).toBe('{ "outside": true }')
+    expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
+  })
+})
