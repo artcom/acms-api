@@ -179,13 +179,13 @@ function syncDirectory(targetDir, dir, wanted) {
     const key = nodePath.join(dir, entry.name)
     const absPath = nodePath.join(targetDir, key)
 
-    if (entry.isDirectory()) {
+    if (entry.isDirectory() && !wanted.has(key)) {
       syncDirectory(targetDir, key, wanted)
       // prune emptied subdirectories, but never the target itself
       if (fse.readdirSync(absPath).length === 0) {
         fse.removeSync(absPath)
       }
-    } else if (entry.name.endsWith(".json") && wanted.has(key)) {
+    } else if (!entry.isDirectory() && entry.name.endsWith(".json") && wanted.has(key)) {
       if (!hasSameContent(absPath, wanted.get(key))) {
         fse.outputJsonSync(absPath, wanted.get(key), { spaces: 2 })
       }

@@ -401,3 +401,41 @@ describe("replace Data with existing directory content", () => {
     expect(gitShow(`${viaRoot}:dir/bad.json`)).toBe(gitShow(`${viaDir}:dir/bad.json`))
   })
 })
+
+describe("replace Data with directory named like a wanted file", () => {
+  const { execFileSync } = require("child_process")
+  let repo
+  let originRepoDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    parentHash = commitRaw("dir/a.json/.keep", "keep")
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("replace directory entry named like a wanted file", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      a: { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/a.json`))).toEqual({ n: 1 })
+  })
+})
