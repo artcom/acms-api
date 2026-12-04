@@ -99,12 +99,22 @@ The content of a directory or single file can be replaced using a PUT request. T
 
 A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. If the merge fails, an error will be returned.
 
+Writing `files` (the whole data of a directory) requires a commit hash as `:parentVersion`. If a branch name is given instead, the request is rejected with status `409` and creates no commit:
+
+```json
+{ "error": "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI." }
+```
+
+Writing a single file via `fileContent` still accepts a branch name or a commit hash.
+
+**Breaking in v4:** whole-tree writes against a branch name are no longer accepted. An acms-ui that saves against commit hashes is required.
+
 #### Examples
 
 The body to replace everything inside directory looks like this:
 
 ```json5
-// PUT <url>/master/directory
+// PUT <url>/<commit-hash>/directory
 {
   "files": {
     "fileA": {

@@ -3,6 +3,9 @@ const Path = require("path")
 
 const { replaceValuesWithVariables } = require("./variables")
 
+const WHOLE_TREE_BRANCH_ERROR =
+  "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI."
+
 module.exports = function routes(repo, log) {
   return new express.Router()
     .get("/.health", getHealth)
@@ -58,6 +61,12 @@ module.exports = function routes(repo, log) {
 
       let commitHash
       if (files) {
+        if (await isBranch(parentVersion)) {
+          log.info({ parentVersion }, "Rejected whole-tree write against a branch")
+          response.status(409).json({ error: WHOLE_TREE_BRANCH_ERROR })
+          return
+        }
+
         commitHash = await repo.replaceDirectory(parentVersion, updateBranch, path, author, files)
       } else {
         if (fileContent) {
@@ -79,6 +88,13 @@ module.exports = function routes(repo, log) {
       log.error({ error })
       response.status(500).json({ error: error.message })
     }
+  }
+
+  function isBranch(version) {
+    return repo.repo.getReferenceCommit(`refs/remotes/origin/${version}`).then(
+      () => true,
+      () => false,
+    )
   }
 
   async function deleteData({ body, ip, params }, response) {
