@@ -1,3 +1,4 @@
+const fse = require("fs-extra")
 const Repo = require("../src/repo")
 
 const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
@@ -254,5 +255,149 @@ describe("replace Data with differently formatted files", () => {
       .catch((e) => e)
 
     expect(error.message).toMatch(/^Merge conflict/)
+  })
+})
+
+describe("replace Data with existing directory content", () => {
+  const { execFileSync } = require("child_process")
+  const KEEP_RAW = '{\n    "foo": "bar"\n}'
+  let repo
+  let originRepoDir
+  let parentHash
+
+  const gitShow = (spec) =>
+    execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+  const listTree = (hash) =>
+    execFileSync("git", ["ls-tree", "-r", "--name-only", hash], { cwd: repo.path, stdio: "pipe" })
+      .toString()
+      .split("\n")
+      .filter(Boolean)
+      .sort()
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commitRaw } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    commitRaw("out.json", '{ "out": 1 }')
+    commitRaw("notes.txt", "root notes")
+    commitRaw("other/o.json", '{ "o": 1 }')
+    commitRaw("dir/keep.json", KEEP_RAW)
+    commitRaw("dir/change.json", '{ "foo": "bar" }')
+    commitRaw("dir/gone.json", '{ "foo": "bar" }')
+    commitRaw("dir/sub/gone.json", '{ "foo": "bar" }')
+    commitRaw("dir/sub2/stay.json", '{ "foo": "bar" }')
+    commitRaw("dir/bad.json", "{ this is not json")
+    commitRaw("dir/readme.txt", "text")
+    commitRaw("dir/.hidden", "secret")
+    parentHash = commitRaw("dir/.dotdir/y.json", '{ "y": 1 }')
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  const dirFiles = () => ({
+    keep: { foo: "bar" },
+    change: { foo: "bar" },
+    bad: { foo: "fixed" },
+    "sub2/stay": { foo: "bar" },
+  })
+
+  test("keep exact bytes of unchanged file when another file changes", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      ...dirFiles(),
+      change: { foo: "changed" },
+    })
+
+    expect(hash).not.toBe(parentHash)
+    expect(gitShow(`${hash}:dir/keep.json`)).toBe(KEEP_RAW)
+    expect(JSON.parse(gitShow(`${hash}:dir/change.json`))).toEqual({ foo: "changed" })
+    expect(gitShow(`${hash}:dir/change.json`)).toBe('{\n  "foo": "changed"\n}\n')
+  })
+
+  test("delete missing files, also in subdirectory, and prune emptied directories", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    const tree = listTree(hash)
+    expect(tree).not.toContain("dir/gone.json")
+    expect(tree).not.toContain("dir/sub/gone.json")
+    expect(tree).toContain("dir/sub2/stay.json")
+    expect(fse.existsSync(`${repo.path}/dir/sub`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir`)).toBe(true)
+  })
+
+  test("delete non-json files in target", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(listTree(hash)).not.toContain("dir/readme.txt")
+  })
+
+  test("overwrite existing file with invalid JSON", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(gitShow(`${hash}:dir/bad.json`)).toBe('{\n  "foo": "fixed"\n}\n')
+  })
+
+  test("leave dot entries and files outside target untouched", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    expect(listTree(hash)).toEqual(
+      [
+        "dir/.dotdir/y.json",
+        "dir/.hidden",
+        "dir/bad.json",
+        "dir/change.json",
+        "dir/keep.json",
+        "dir/sub2/stay.json",
+        "notes.txt",
+        "other/o.json",
+        "out.json",
+      ].sort()
+    )
+    expect(gitShow(`${hash}:dir/.hidden`)).toBe("secret")
+    expect(gitShow(`${hash}:dir/.dotdir/y.json`)).toBe('{ "y": 1 }')
+    expect(gitShow(`${hash}:out.json`)).toBe('{ "out": 1 }')
+    expect(gitShow(`${hash}:notes.txt`)).toBe("root notes")
+  })
+
+  test("create new file with parent directories", async () => {
+    const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", {
+      ...dirFiles(),
+      "new/deep/file": { n: 1 },
+    })
+
+    expect(JSON.parse(gitShow(`${hash}:dir/new/deep/file.json`))).toEqual({ n: 1 })
+  })
+
+  test("target empty string and dir behave the same", async () => {
+    const viaDir = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
+
+    const rootFiles = {
+      out: { out: 1 },
+      "other/o": { o: 1 },
+      "dir/keep": { foo: "bar" },
+      "dir/change": { foo: "bar" },
+      "dir/bad": { foo: "fixed" },
+      "dir/sub2/stay": { foo: "bar" },
+    }
+    const viaRoot = await repo.replaceDirectory(parentHash, "master", "", "test", rootFiles)
+
+    // root target also removes the non-json root file, dir target leaves it
+    expect(listTree(viaDir)).toContain("notes.txt")
+    expect(listTree(viaRoot)).not.toContain("notes.txt")
+    expect(listTree(viaRoot).filter((f) => f !== "notes.txt")).toEqual(
+      listTree(viaDir).filter((f) => f !== "notes.txt")
+    )
+    expect(gitShow(`${viaRoot}:dir/keep.json`)).toBe(KEEP_RAW)
+    expect(gitShow(`${viaRoot}:dir/bad.json`)).toBe(gitShow(`${viaDir}:dir/bad.json`))
   })
 })
