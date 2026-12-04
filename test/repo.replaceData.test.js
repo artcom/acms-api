@@ -367,6 +367,25 @@ describe("replace Data with existing directory content", () => {
     }
   )
 
+  test.each([
+    ["a", "a.json/b", "a.json/b"],
+    ["a.json/b", "a", "a.json/b"],
+    ["a", "a/../a", "a/../a"],
+  ])("reject keys %s and %s that conflict and write nothing", async (first, second, offending) => {
+    const error = await repo
+      .replaceDirectory(parentHash, "master", "dir", "test", {
+        ...dirFiles(),
+        [first]: { n: 1 },
+        [second]: { n: 2 },
+      })
+      .catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe(`Invalid file path: '${offending}'`)
+    expect(fse.existsSync(`${repo.path}/dir/a.json`)).toBe(false)
+    expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+  })
+
   test("delete missing files, also in subdirectory, and prune emptied directories", async () => {
     const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
 

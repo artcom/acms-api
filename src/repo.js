@@ -86,13 +86,29 @@ module.exports = class Repo {
     return this.change(parentVersion, updateBranch, path, author, () => {
       const targetDir = nodePath.join(this.repo.workdir(), path)
       const wanted = new Map()
+      const requested = new Map()
       for (const file of Object.keys(files)) {
         const key = nodePath.normalize(`${file}.json`.replace(/^[\\/]+/, ""))
         // reject escaping the target and dot entries, which the sync walk never touches
         if (key.split(nodePath.sep).some((segment) => segment.startsWith("."))) {
           throw new Error(`Invalid file path: '${file}'`)
         }
+        // duplicates would silently drop data
+        if (wanted.has(key)) {
+          throw new Error(`Invalid file path: '${file}'`)
+        }
         wanted.set(key, files[file])
+        requested.set(key, file)
+      }
+
+      // a key must not also be a directory of another key
+      for (const key of wanted.keys()) {
+        const segments = key.split(nodePath.sep)
+        for (let i = 1; i < segments.length; i++) {
+          if (wanted.has(segments.slice(0, i).join(nodePath.sep))) {
+            throw new Error(`Invalid file path: '${requested.get(key)}'`)
+          }
+        }
       }
 
       // only touch files that differ, so unchanged files keep their bytes
