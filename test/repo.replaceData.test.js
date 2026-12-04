@@ -350,6 +350,23 @@ describe("replace Data with existing directory content", () => {
     }
   )
 
+  test.each([".git/x", ".hidden", "", "a/", "sub/.git/x"])(
+    "reject key '%s' that addresses a dot entry and write nothing",
+    async (file) => {
+      const error = await repo
+        .replaceDirectory(parentHash, "master", "dir", "test", { ...dirFiles(), [file]: { n: 1 } })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(fse.existsSync(`${repo.path}/dir/.git`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/.hidden.json`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/.json`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/sub/.git`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
+    }
+  )
+
   test("delete missing files, also in subdirectory, and prune emptied directories", async () => {
     const hash = await repo.replaceDirectory(parentHash, "master", "dir", "test", dirFiles())
 

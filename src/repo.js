@@ -88,7 +88,8 @@ module.exports = class Repo {
       const wanted = new Map()
       for (const file of Object.keys(files)) {
         const key = nodePath.normalize(`${file}.json`.replace(/^[\\/]+/, ""))
-        if (key.startsWith(`..${nodePath.sep}`)) {
+        // reject escaping the target and dot entries, which the sync walk never touches
+        if (key.split(nodePath.sep).some((segment) => segment.startsWith("."))) {
           throw new Error(`Invalid file path: '${file}'`)
         }
         wanted.set(key, files[file])
