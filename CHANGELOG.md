@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `PUT /:parentVersion/path` with `fileContent` now writes the file a read of that path returns. A node stored as `X/index.json` is updated in place instead of getting a shadowing `X.json`.
+
+### Changed
+
+- `PUT /:parentVersion/path` with `fileContent` is rejected with status `409` and no commit when both `X.json` and `X/index.json` exist. Clients using `fileContent` must handle this status.
+
 ## 4.0.1 - 2026-12-05
 
 ### Fixed

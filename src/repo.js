@@ -128,7 +128,7 @@ module.exports = class Repo {
 
   async replaceFile(parentVersion, updateBranch, path, author, content) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      fse.outputJsonSync(`${this.repo.workdir()}${path}.json`, content, { spaces: 2 })
+      fse.outputJsonSync(resolveFileTarget(this.repo.workdir(), path), content, { spaces: 2 })
     )
   }
 
@@ -198,6 +198,33 @@ module.exports = class Repo {
 
 // Returns the target directory of path in workdir or throws if it may resolve outside of workdir
 // or into a dot entry.
+// writes go to the file a read returns: X/index.json, else X.json, else a new file
+function resolveFileTarget(workdir, path) {
+  if (nodePath.basename(path) === "index") {
+    return nodePath.join(workdir, `${path}.json`)
+  }
+
+  const flat = nodePath.join(workdir, `${path}.json`)
+  const index = nodePath.join(workdir, path, "index.json")
+  const hasFlat = fse.existsSync(flat)
+  const hasIndex = fse.existsSync(index)
+
+  if (hasFlat && hasIndex) {
+    const error = new Error(
+      `Cannot write '${path}': both '${path}.json' and '${path}/index.json' exist`
+    )
+    error.httpCode = 409
+    throw error
+  }
+  if (hasIndex) {
+    return index
+  }
+  if (hasFlat) {
+    return flat
+  }
+  return fse.existsSync(nodePath.join(workdir, path)) ? index : flat
+}
+
 function confineToWorkdir(workdir, path) {
   const targetDir = nodePath.join(workdir, path)
   const relative = nodePath.relative(workdir, targetDir)
