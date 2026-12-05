@@ -196,9 +196,8 @@ module.exports = class Repo {
   }
 }
 
-// Returns the target directory of path in workdir or throws if it may resolve outside of workdir
-// or into a dot entry.
-// writes go to the file a read returns: X/index.json, else X.json, else a new file
+// Returns the file a single-file write of path goes to, the one a read returns:
+// X/index.json, else X.json, else a new file. Throws 409 if both exist.
 function resolveFileTarget(workdir, path) {
   if (nodePath.basename(path) === "index") {
     return nodePath.join(workdir, `${path}.json`)
@@ -225,6 +224,8 @@ function resolveFileTarget(workdir, path) {
   return fse.existsSync(nodePath.join(workdir, path)) ? index : flat
 }
 
+// Returns the target directory of path in workdir or throws if it may resolve outside of workdir
+// or into a dot entry.
 function confineToWorkdir(workdir, path) {
   const targetDir = nodePath.join(workdir, path)
   const relative = nodePath.relative(workdir, targetDir)
