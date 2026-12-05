@@ -7,10 +7,12 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - `PUT /:parentVersion/path` with `fileContent` now writes the file a read of that path returns. A node stored as `X/index.json` is updated in place instead of getting a shadowing `X.json`.
+- `PUT /:parentVersion/path` with `fileContent` no longer special-cases paths ending in `/index` (which wrote `<path>.json`). They resolve like any other path: existing `X/index.json`, else `X.json`, else a new file.
 
 ### Changed
 
 - `PUT /:parentVersion/path` with `fileContent` is rejected with status `409` and no commit when both `X.json` and `X/index.json` exist. Clients using `fileContent` must handle this status.
+- `PUT /:parentVersion/path` with `fileContent` to the root path (empty, `.` or `./`) is rejected with status `400` and no commit. Previously it wrote the root `index.json`.
 
 ## 4.0.1 - 2026-12-05
 
