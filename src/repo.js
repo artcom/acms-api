@@ -197,7 +197,8 @@ module.exports = class Repo {
 }
 
 // Returns the file a single-file write of path goes to, the one a read returns:
-// X/index.json, else X.json, else a new file. Throws 400 for the root path and 409 if both exist.
+// X/index.json, else X.json, else a new file. Applies to every path, also one named index, so a
+// node called index is not shadowed by a flat index.json. Throws 400 for the root path and 409 if both exist.
 function resolveFileTarget(workdir, path) {
   if (nodePath.relative(workdir, nodePath.join(workdir, path)) === "") {
     const error = new Error(
@@ -205,10 +206,6 @@ function resolveFileTarget(workdir, path) {
     )
     error.httpCode = 400
     throw error
-  }
-
-  if (nodePath.basename(path) === "index") {
-    return nodePath.join(workdir, `${path}.json`)
   }
 
   const flat = nodePath.join(workdir, `${path}.json`)

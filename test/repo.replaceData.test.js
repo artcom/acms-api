@@ -715,6 +715,10 @@ describe("replace file with node layouts", () => {
     commitRaw("a/b/deep/index.json", '{ "old": 1 }')
     commitRaw("a/b/flatdeep.json", '{ "old": 1 }')
     commitRaw("a/b/onlydeep/child.json", CHILD_RAW)
+    commitRaw("index/index.json", '{ "old": 1 }')
+    commitRaw("a/index/index.json", '{ "old": 1 }')
+    commitRaw("c/index.json", '{ "old": "flat" }')
+    commitRaw("c/index/index.json", '{ "old": "index" }')
     helperGit("push", "origin", "master")
   })
 
@@ -801,6 +805,27 @@ describe("replace file with node layouts", () => {
     expect(tree).not.toContain("idx.json")
     expect(JSON.parse(git("show", `${hash}:idx/index.json`))).toEqual(NEW)
     expect((await repo.getData(hash, "idx", false)).data).toEqual(NEW)
+  })
+
+  test.each([["index"], ["a/index"]])(
+    "update %s/index.json of an index-named node and create no shadow file",
+    async (path) => {
+      const hash = await put(path)
+
+      const tree = listTree(hash)
+      expect(tree).toContain(`${path}/index.json`)
+      expect(tree).not.toContain(`${path}.json`)
+      expectNoPair(hash, path)
+      expectSiblingsUnchanged(hash)
+      expect(JSON.parse(git("show", `${hash}:${path}/index.json`))).toEqual(NEW)
+    }
+  )
+
+  test("reject an index-named X when both X.json and X/index.json exist with 409", async () => {
+    const error = await put("c/index").catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.httpCode).toBe(409)
   })
 
   test("reject X when both X.json and X/index.json exist with 409 and create no commit", async () => {
