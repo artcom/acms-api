@@ -42,6 +42,12 @@ describe("PUT routes", () => {
     git("checkout", "branch")
     commit("dir/nestedFile2.json", { foo: "bar" })
     git("push", "origin", "branch")
+
+    git("checkout", "master")
+    git("checkout", "-b", "pair")
+    commit("both.json", { old: "flat" })
+    commit("both/index.json", { old: "index" })
+    git("push", "origin", "pair")
   })
 
   beforeEach(async () => {
@@ -141,5 +147,33 @@ describe("PUT routes", () => {
     const response = await put("/master", { author: "test" })
 
     expect(response.status).toBe(500)
+  })
+
+  test("fileContent write to a node stored as both X.json and X/index.json gives 409", async () => {
+    const refs = ["master", "branch", "pair"]
+    const before = refs.map(originRev)
+
+    const response = await put("/pair/both", { fileContent: { foo: "baz" }, updateBranch: "pair" })
+
+    expect(response.status).toBe(409)
+    const { error } = await response.json()
+    expect(error).toContain("both.json")
+    expect(error).toContain("both/index.json")
+    expect(response.headers.get("Git-Commit-Hash")).toBeNull()
+    expect(refs.map(originRev)).toEqual(before)
+  })
+
+  test("fileContent write to a node in a directory of child files creates X/index.json", async () => {
+    const response = await put("/master/dir", { fileContent: { foo: "baz" } })
+
+    expect(response.status).toBe(200)
+    const newHash = response.headers.get("Git-Commit-Hash")
+    const files = execFileSync("git", ["ls-tree", "-r", "--name-only", newHash], {
+      cwd: originRepoDirCopy,
+    })
+      .toString()
+      .split("\n")
+    expect(files).toContain("dir/index.json")
+    expect(files).not.toContain("dir.json")
   })
 })

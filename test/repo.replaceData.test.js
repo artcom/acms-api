@@ -670,3 +670,155 @@ describe("replace Data with JSON5 comments in existing file", () => {
     expect(shown.toString()).toBe(RAW)
   })
 })
+
+describe("replace file with node layouts", () => {
+  const { execFileSync } = require("child_process")
+  const SIBLING_RAW = '{\n    "sibling":   true }'
+  const CHILD_RAW = '{ "child": 1 }'
+  const NEW = { updated: true }
+  let repo
+  let originRepoDir
+  let originRepoDirCopy
+
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repo.path, stdio: "pipe" }).toString().trim()
+  const originRev = (ref) =>
+    execFileSync("git", ["rev-parse", ref], { cwd: originRepoDirCopy }).toString().trim()
+  const listTree = (hash) => git("ls-tree", "-r", "--name-only", hash).split("\n").filter(Boolean)
+  const put = (path) => repo.replaceFile("master", "master", path, "test", NEW)
+
+  const expectNoPair = (hash, path) => {
+    const tree = listTree(hash)
+    const present = [`${path}.json`, `${path}/index.json`].filter((f) => tree.includes(f))
+    expect(present.length).toBeLessThanOrEqual(1)
+  }
+
+  const expectSiblingsUnchanged = (hash) => {
+    expect(git("show", `${hash}:sibling.json`)).toBe(SIBLING_RAW)
+    expect(git("show", `${hash}:only/child.json`)).toBe(CHILD_RAW)
+  }
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git: helperGit, commitRaw } = createGitFunctions(helperRepoDir)
+
+    helperGit("init", "--bare", originRepoDir)
+    helperGit("clone", originRepoDir, helperRepoDir)
+
+    commitRaw("sibling.json", SIBLING_RAW)
+    commitRaw("idx/index.json", '{ "old": 1 }')
+    commitRaw("flat.json", '{ "old": 1 }')
+    commitRaw("only/child.json", CHILD_RAW)
+    commitRaw("both.json", '{ "old": "flat" }')
+    commitRaw("both/index.json", '{ "old": "index" }')
+    commitRaw("a/b/deep/index.json", '{ "old": 1 }')
+    commitRaw("a/b/flatdeep.json", '{ "old": 1 }')
+    commitRaw("a/b/onlydeep/child.json", CHILD_RAW)
+    helperGit("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("update X/index.json of an existing node and create no X.json", async () => {
+    const hash = await put("idx")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("idx/index.json")
+    expect(tree).not.toContain("idx.json")
+    expectNoPair(hash, "idx")
+    expectSiblingsUnchanged(hash)
+    expect(JSON.parse(git("show", `${hash}:idx/index.json`))).toEqual(NEW)
+    expect((await repo.getData(hash, "idx", false)).data).toEqual(NEW)
+    expect((await repo.getData("master", "idx", false)).data).toEqual(NEW)
+  })
+
+  test("update flat X.json and create no X/index.json", async () => {
+    const hash = await put("flat")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("flat.json")
+    expect(tree).not.toContain("flat/index.json")
+    expectNoPair(hash, "flat")
+    expectSiblingsUnchanged(hash)
+    expect(JSON.parse(git("show", `${hash}:flat.json`))).toEqual(NEW)
+    expect((await repo.getData(hash, "flat", false)).data).toEqual(NEW)
+  })
+
+  test("create X.json for a new node", async () => {
+    const hash = await put("brandNew")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("brandNew.json")
+    expect(tree).not.toContain("brandNew/index.json")
+    expectSiblingsUnchanged(hash)
+    expect((await repo.getData(hash, "brandNew", false)).data).toEqual(NEW)
+  })
+
+  test("create X/index.json in a directory with only child files and keep the children", async () => {
+    const hash = await put("only")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("only/index.json")
+    expect(tree).toContain("only/child.json")
+    expect(tree).not.toContain("only.json")
+    expectNoPair(hash, "only")
+    expectSiblingsUnchanged(hash)
+    expect(JSON.parse(git("show", `${hash}:only/index.json`))).toEqual(NEW)
+    // a read of a node merges its index.json with the child files
+    expect((await repo.getData(hash, "only", false)).data).toEqual({ ...NEW, child: { child: 1 } })
+  })
+
+  test.each([
+    ["a/b/deep", "a/b/deep/index.json", "a/b/deep.json"],
+    ["a/b/flatdeep", "a/b/flatdeep.json", "a/b/flatdeep/index.json"],
+    ["a/b/onlydeep", "a/b/onlydeep/index.json", "a/b/onlydeep.json"],
+    ["a/b/newdeep", "a/b/newdeep.json", "a/b/newdeep/index.json"],
+  ])("resolve nested path %s to %s", async (path, written, absent) => {
+    const hash = await put(path)
+
+    const tree = listTree(hash)
+    expect(tree).toContain(written)
+    expect(tree).not.toContain(absent)
+    expectNoPair(hash, path)
+    expectSiblingsUnchanged(hash)
+    expect(JSON.parse(git("show", `${hash}:${written}`))).toEqual(NEW)
+    expect((await repo.getData(hash, path, false)).data).toMatchObject(NEW)
+  })
+
+  test("write X/index.json for a path ending in index", async () => {
+    const hash = await put("idx/index")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("idx/index.json")
+    expect(tree).not.toContain("idx/index/index.json")
+    expect(tree).not.toContain("idx.json")
+    expect(JSON.parse(git("show", `${hash}:idx/index.json`))).toEqual(NEW)
+    expect((await repo.getData(hash, "idx", false)).data).toEqual(NEW)
+  })
+
+  test("reject X when both X.json and X/index.json exist with 409 and create no commit", async () => {
+    const masterBefore = originRev("master")
+    const localBefore = git("rev-parse", "HEAD")
+
+    const error = await put("both").catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.httpCode).toBe(409)
+    expect(error.message).toContain("both.json")
+    expect(error.message).toContain("both/index.json")
+    expect(originRev("master")).toBe(masterBefore)
+    expect(git("rev-parse", "HEAD")).toBe(localBefore)
+    expect((await repo.getData("master", "both", false)).commitHash).toBe(masterBefore)
+
+    // the lock was released, so later writes still work
+    const hash = await put("flat")
+    expect(hash).not.toBe(masterBefore)
+  })
+})
