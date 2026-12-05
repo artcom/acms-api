@@ -107,6 +107,8 @@ Writing `files` (the whole data of a directory) requires a commit hash as `:pare
 
 Writing a single file via `fileContent` still accepts a branch name or a commit hash.
 
+A single file is written to the file a read of that path returns: `<path>/index.json` if it exists, else `<path>.json` if it exists. If neither exists, `<path>/index.json` is created when the directory `<path>/` exists, else `<path>.json`. Paths named `index` are resolved like any other path. A single-file write to the root path (empty, `.` or `./`) is rejected with status `400` and creates no commit. If both `<path>.json` and `<path>/index.json` exist, the request is rejected with status `409` and creates no commit; a whole-tree write (`files`) of the parent directory repairs such a pair.
+
 **Breaking in v4:** whole-tree writes against a branch name are no longer accepted. An acms-ui that saves against commit hashes is required.
 
 #### Examples
