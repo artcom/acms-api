@@ -72,7 +72,13 @@ describe("replace Data", () => {
       nestedFile1: { foo: "baz" },
     }
 
-    const newCommitHash = await repo.replaceDirectory(masterCommitHash, "master", "dir", "test", files)
+    const newCommitHash = await repo.replaceDirectory(
+      masterCommitHash,
+      "master",
+      "dir",
+      "test",
+      files
+    )
     const commitHashResult = await repo.getData(newCommitHash, "dir", true)
     const masterResult = await repo.getData("master", "dir", true)
 
@@ -687,12 +693,6 @@ describe("replace file with node layouts", () => {
   const listTree = (hash) => git("ls-tree", "-r", "--name-only", hash).split("\n").filter(Boolean)
   const put = (path) => repo.replaceFile("master", "master", path, "test", NEW)
 
-  const expectNoPair = (hash, path) => {
-    const tree = listTree(hash)
-    const present = [`${path}.json`, `${path}/index.json`].filter((f) => tree.includes(f))
-    expect(present.length).toBeLessThanOrEqual(1)
-  }
-
   const expectSiblingsUnchanged = (hash) => {
     expect(git("show", `${hash}:sibling.json`)).toBe(SIBLING_RAW)
     expect(git("show", `${hash}:only/child.json`)).toBe(CHILD_RAW)
@@ -710,6 +710,8 @@ describe("replace file with node layouts", () => {
     commitRaw("idx/index.json", '{ "old": 1 }')
     commitRaw("flat.json", '{ "old": 1 }')
     commitRaw("only/child.json", CHILD_RAW)
+    commitRaw("flatkids.json", '{ "old": "flat" }')
+    commitRaw("flatkids/child.json", CHILD_RAW)
     commitRaw("both.json", '{ "old": "flat" }')
     commitRaw("both/index.json", '{ "old": "index" }')
     commitRaw("a/b/deep/index.json", '{ "old": 1 }')
@@ -736,7 +738,6 @@ describe("replace file with node layouts", () => {
     const tree = listTree(hash)
     expect(tree).toContain("idx/index.json")
     expect(tree).not.toContain("idx.json")
-    expectNoPair(hash, "idx")
     expectSiblingsUnchanged(hash)
     expect(JSON.parse(git("show", `${hash}:idx/index.json`))).toEqual(NEW)
     expect((await repo.getData(hash, "idx", false)).data).toEqual(NEW)
@@ -749,7 +750,6 @@ describe("replace file with node layouts", () => {
     const tree = listTree(hash)
     expect(tree).toContain("flat.json")
     expect(tree).not.toContain("flat/index.json")
-    expectNoPair(hash, "flat")
     expectSiblingsUnchanged(hash)
     expect(JSON.parse(git("show", `${hash}:flat.json`))).toEqual(NEW)
     expect((await repo.getData(hash, "flat", false)).data).toEqual(NEW)
@@ -772,28 +772,49 @@ describe("replace file with node layouts", () => {
     expect(tree).toContain("only/index.json")
     expect(tree).toContain("only/child.json")
     expect(tree).not.toContain("only.json")
-    expectNoPair(hash, "only")
     expectSiblingsUnchanged(hash)
     expect(JSON.parse(git("show", `${hash}:only/index.json`))).toEqual(NEW)
     // a read of a node merges its index.json with the child files
     expect((await repo.getData(hash, "only", false)).data).toEqual({ ...NEW, child: { child: 1 } })
   })
 
+  test("update flat X.json next to a directory X without index.json and keep the children", async () => {
+    const hash = await put("flatkids")
+
+    const tree = listTree(hash)
+    expect(tree).toContain("flatkids.json")
+    expect(tree).toContain("flatkids/child.json")
+    expect(tree).not.toContain("flatkids/index.json")
+    expectSiblingsUnchanged(hash)
+    expect(JSON.parse(git("show", `${hash}:flatkids.json`))).toEqual(NEW)
+    expect(git("show", `${hash}:flatkids/child.json`)).toBe(CHILD_RAW)
+    // a read of a node merges X.json with the child files
+    expect((await repo.getData(hash, "flatkids", false)).data).toEqual({
+      ...NEW,
+      child: { child: 1 },
+    })
+  })
+
+  // the read merges child files into the node: only onlydeep has a child
   test.each([
-    ["a/b/deep", "a/b/deep/index.json", "a/b/deep.json"],
-    ["a/b/flatdeep", "a/b/flatdeep.json", "a/b/flatdeep/index.json"],
-    ["a/b/onlydeep", "a/b/onlydeep/index.json", "a/b/onlydeep.json"],
-    ["a/b/newdeep", "a/b/newdeep.json", "a/b/newdeep/index.json"],
-  ])("resolve nested path %s to %s", async (path, written, absent) => {
+    ["a/b/deep", "a/b/deep/index.json", "a/b/deep.json", NEW],
+    ["a/b/flatdeep", "a/b/flatdeep.json", "a/b/flatdeep/index.json", NEW],
+    [
+      "a/b/onlydeep",
+      "a/b/onlydeep/index.json",
+      "a/b/onlydeep.json",
+      { ...NEW, child: { child: 1 } },
+    ],
+    ["a/b/newdeep", "a/b/newdeep.json", "a/b/newdeep/index.json", NEW],
+  ])("resolve nested path %s to %s", async (path, written, absent, expected) => {
     const hash = await put(path)
 
     const tree = listTree(hash)
     expect(tree).toContain(written)
     expect(tree).not.toContain(absent)
-    expectNoPair(hash, path)
     expectSiblingsUnchanged(hash)
     expect(JSON.parse(git("show", `${hash}:${written}`))).toEqual(NEW)
-    expect((await repo.getData(hash, path, false)).data).toMatchObject(NEW)
+    expect((await repo.getData(hash, path, false)).data).toEqual(expected)
   })
 
   test("write X/index.json for a path ending in index", async () => {
@@ -815,7 +836,6 @@ describe("replace file with node layouts", () => {
       const tree = listTree(hash)
       expect(tree).toContain(`${path}/index.json`)
       expect(tree).not.toContain(`${path}.json`)
-      expectNoPair(hash, path)
       expectSiblingsUnchanged(hash)
       expect(JSON.parse(git("show", `${hash}:${path}/index.json`))).toEqual(NEW)
     }
