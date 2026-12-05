@@ -821,4 +821,25 @@ describe("replace file with node layouts", () => {
     const hash = await put("flat")
     expect(hash).not.toBe(masterBefore)
   })
+
+  test.each([[""], ["."], ["./"]])(
+    "reject the root path %p with 400 and create no commit",
+    async (path) => {
+      const masterBefore = originRev("master")
+      const localBefore = git("rev-parse", "HEAD")
+
+      const error = await put(path).catch((e) => e)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error.httpCode).toBe(400)
+      expect(error.message).toContain("root path")
+      expect(originRev("master")).toBe(masterBefore)
+      expect(git("rev-parse", "HEAD")).toBe(localBefore)
+      expect(listTree(masterBefore)).not.toContain("index.json")
+
+      // the lock was released, so later writes still work
+      const hash = await put("flat")
+      expect(hash).not.toBe(masterBefore)
+    }
+  )
 })
