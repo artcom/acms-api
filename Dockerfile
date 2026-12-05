@@ -1,4 +1,4 @@
-FROM node:18.12-bullseye-slim AS builder
+FROM node:18.20.8-bookworm-slim AS builder
 
 ARG JOBS=max
 
@@ -7,7 +7,7 @@ COPY . /app
 WORKDIR /app
 RUN npm install --omit=dev
 
-FROM node:18.12-bullseye-slim
+FROM node:18.20.8-bookworm-slim
 ENV PORT=3000
 
 RUN apt update && apt install -y curl dumb-init

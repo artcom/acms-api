@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- The Docker image builds again. The base image moves from `node:18.12-bullseye-slim` (Debian 11, whose package files are no longer on the Debian mirror) to `node:18.20.8-bookworm-slim` (Debian 12). `engines.node` is now `~18.20`.
+
 ## 4.0.0 - 2026-12-05
 
 ### Changed
