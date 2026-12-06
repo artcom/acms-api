@@ -7,6 +7,7 @@ const { isDeepStrictEqual } = require("util")
 
 const Cache = require("./cache")
 const Lock = require("./lock")
+const mergeJson = require("./mergeJson")
 
 const NEEDS_FETCH_TIMEOUT = 1000
 const QUERY_RETRY_DELAY = 10000
@@ -386,9 +387,12 @@ async function commitAndMerge(repo, parentCommit, branchCommit, treeOid, author,
     return commit.sha()
   } else {
     const index = await Git.Merge.commits(repo, branchCommit, commit)
-    if (index.hasConflicts()) {
+    const unresolvedPaths = index.hasConflicts() ? await resolveJsonConflicts(repo, index) : []
+    if (unresolvedPaths.length > 0) {
       const conflictReport = await createConflictReport(repo, index)
-      throw new Error(`Merge conflict\n\n${conflictReport}`)
+      const error = new Error(`Merge conflict\n\n${conflictReport}`)
+      error.httpCode = 409
+      throw error
     } else {
       const mergeSignature = createSignature(author)
       const mergeTreeOid = await index.writeTreeTo(repo)
@@ -428,6 +432,64 @@ async function pushHeadToOrigin(repo, branch, fetchOpts) {
 async function isAncestor(repo, ancestorCommit, commit) {
   const baseCommitOid = await Git.Merge.base(repo, commit.id(), ancestorCommit.id())
   return ancestorCommit.id().equal(baseCommitOid)
+}
+
+// Merges conflicted JSON files per key in the in-memory merge index and stages the results.
+// Returns the paths that stay conflicted: non-JSON files, files missing on a side, files that are
+// not strict JSON on every side and files with conflicting keys.
+async function resolveJsonConflicts(repo, index) {
+  const unresolvedPaths = []
+
+  for (const path of getConflictPaths(index)) {
+    const { ancestor_out: base, our_out: ours, their_out: theirs } = await index.conflictGet(path)
+    if (!path.endsWith(".json") || !base || !ours || !theirs) {
+      unresolvedPaths.push(path)
+      continue
+    }
+
+    let result
+    try {
+      const [baseJson, oursJson, theirsJson] = await Promise.all(
+        [base, ours, theirs].map((entry) => readJsonBlob(repo, entry))
+      )
+      result = mergeJson(baseJson, oursJson, theirsJson)
+    } catch (error) {
+      result = { ok: false }
+    }
+    if (!result.ok) {
+      unresolvedPaths.push(path)
+      continue
+    }
+
+    // same output as fse.outputJson with 2 spaces
+    const content = Buffer.from(`${JSON.stringify(result.value, null, 2)}\n`)
+    const blobOid = await Git.Blob.createFromBuffer(repo, content, content.length)
+    const mode = ours.mode
+
+    index.conflictRemove(path)
+    const entry = new Git.IndexEntry()
+    entry.path = path
+    entry.mode = mode
+    entry.id = blobOid
+    entry.flags = 0
+    entry.flagsExtended = 0
+    await index.add(entry)
+  }
+
+  return unresolvedPaths
+}
+
+async function readJsonBlob(repo, entry) {
+  const blob = await Git.Blob.lookup(repo, entry.id)
+  return JSON.parse(blob.content().toString("utf-8"))
+}
+
+function getConflictPaths(index) {
+  return index
+    .entries()
+    .filter((entry) => Git.Index.entryIsConflict(entry))
+    .map((entry) => entry.path)
+    .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
 }
 
 async function createConflictReport(repo, index) {
