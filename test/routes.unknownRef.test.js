@@ -140,4 +140,76 @@ describe("routes with unknown refs", () => {
       expect(originState().master).toBe(response.headers.get("Git-Commit-Hash"))
     })
   })
+
+  describe("lookup errors that do not mean not found", () => {
+    const lookupError = () => Object.assign(new Error("lookup failed"), { errno: -1 })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test.each(["GET", ...Object.keys(writes)])(
+      "%s with an unknown version answers 500 with the unchanged message",
+      async (name) => {
+        jest.spyOn(repo.repo, "getCommit").mockRejectedValue(lookupError())
+        const version = "doesnotexist"
+
+        const response =
+          name === "GET" ? await send("GET", `/${version}`) : await writes[name](version)
+
+        expect(response.status).toBe(500)
+        expect(await response.json()).toEqual({ error: NOT_FOUND(version) })
+      }
+    )
+
+    test.each(Object.keys(writes))(
+      "%s with an update branch lookup failure answers 500 with the unchanged message",
+      async (name) => {
+        const original = repo.repo.getReferenceCommit.bind(repo.repo)
+        jest
+          .spyOn(repo.repo, "getReferenceCommit")
+          .mockImplementation((ref) =>
+            ref === "refs/remotes/origin/otherbranch"
+              ? Promise.reject(lookupError())
+              : original(ref)
+          )
+        const before = originState()
+
+        const response = await writes[name](masterCommitHash, { updateBranch: "otherbranch" })
+
+        expect(response.status).toBe(500)
+        expect(await response.json()).toEqual({ error: BAD_UPDATE_BRANCH })
+        expect(originState()).toEqual(before)
+      }
+    )
+  })
+
+  describe("DELETE with a path", () => {
+    const deleteInDir = (version) => send("DELETE", `/${version}/dir`, { file: "nestedFile1" })
+
+    test.each([UNKNOWN_HASH, "doesnotexist"])("unknown version %s answers 404", async (version) => {
+      const before = originState()
+
+      const response = await deleteInDir(version)
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: NOT_FOUND(version) })
+      expect(originState()).toEqual(before)
+    })
+
+    test("a valid hash answers 200 and commits", async () => {
+      const response = await deleteInDir(masterCommitHash)
+
+      expect(response.status).toBe(200)
+      expect(originState().master).toBe(response.headers.get("Git-Commit-Hash"))
+      expect(originState().master).not.toBe(masterCommitHash)
+    })
+  })
+
+  test("an invalid ref name as updateBranch answers 400", async () => {
+    const response = await writes["DELETE file"](masterCommitHash, { updateBranch: "a..b" })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: BAD_UPDATE_BRANCH })
+  })
 })

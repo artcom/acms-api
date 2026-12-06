@@ -78,4 +78,57 @@ describe("unknown refs", () => {
     const hash = await operations.deleteFile(masterCommitHash, "master")
     expect((await repo.getData("master", "", false)).commitHash).toBe(hash)
   })
+
+  describe("lookup errors that do not mean not found", () => {
+    const lookupError = () => Object.assign(new Error("lookup failed"), { errno: -1 })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    test.each(["getData", ...Object.keys(operations)])(
+      "%s with an unknown version keeps the message but has no httpCode",
+      async (name) => {
+        jest.spyOn(repo.repo, "getCommit").mockRejectedValue(lookupError())
+        const version = "doesnotexist"
+
+        const error = await (name === "getData"
+          ? repo.getData(version, "", false)
+          : operations[name](version, "master")
+        ).catch((e) => e)
+
+        expect(error.message).toBe(NOT_FOUND(version))
+        expect(error.httpCode).toBeUndefined()
+      }
+    )
+
+    test.each(Object.keys(operations))(
+      "%s with an update branch lookup failure keeps the message but has no httpCode",
+      async (name) => {
+        const original = repo.repo.getReferenceCommit.bind(repo.repo)
+        jest
+          .spyOn(repo.repo, "getReferenceCommit")
+          .mockImplementation((ref) =>
+            ref === "refs/remotes/origin/otherbranch"
+              ? Promise.reject(lookupError())
+              : original(ref)
+          )
+
+        const error = await operations[name](masterCommitHash, "otherbranch").catch((e) => e)
+
+        expect(error.message).toBe(BAD_UPDATE_BRANCH)
+        expect(error.httpCode).toBeUndefined()
+      }
+    )
+  })
+
+  test.each(Object.keys(operations))(
+    "%s with an invalid ref name as update branch fails with 400",
+    async (name) => {
+      const error = await operations[name](masterCommitHash, "a..b").catch((e) => e)
+
+      expect(error.httpCode).toBe(400)
+      expect(error.message).toBe(BAD_UPDATE_BRANCH)
+    }
+  )
 })
