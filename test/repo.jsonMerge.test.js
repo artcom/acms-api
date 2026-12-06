@@ -184,6 +184,36 @@ describe("JSON-level merge of concurrent writes", () => {
     })
   })
 
+  describe("with two files", () => {
+    beforeEach(async () => {
+      originRepoDir = createTempDir()
+      const helperRepoDir = createTempDir()
+      const { git, commit } = createGitFunctions(helperRepoDir)
+      git("init", "--bare", originRepoDir)
+      git("clone", originRepoDir, helperRepoDir)
+      commit("x.json", BASE)
+      baseHash = commit("other.json", { foo: "bar" })
+      git("push", "origin", "master")
+
+      repo = new Repo(originRepoDir, createTempDir())
+      await repo.init()
+    })
+
+    test("merges one file per key and keeps a clean change to the other file", async () => {
+      await repo.replaceDirectory(baseHash, "master", "", "test", {
+        x: { ...BASE, fieldC: "changed" },
+        other: { foo: "changed" },
+      })
+      const hash = await repo.replaceDirectory(baseHash, "master", "", "test", {
+        x: { ...BASE, fieldD: "changed" },
+        other: { foo: "bar" },
+      })
+
+      expect(await mergedData(hash)).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+      expect(JSON.parse(show(hash, "other.json"))).toEqual({ foo: "changed" })
+    })
+  })
+
   describe("with arrays and nested objects", () => {
     const NESTED = { a: { b: 1, c: 2 }, list: [1, 2], other: 1 }
     beforeEach(() => setup(NESTED))
