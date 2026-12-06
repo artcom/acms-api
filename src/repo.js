@@ -465,7 +465,10 @@ async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
       )
       result = mergeJson(baseJson, oursJson, theirsJson)
     } catch (error) {
-      continue
+      if (error instanceof SyntaxError) {
+        continue
+      }
+      throw error
     }
     if (!result.ok) {
       unresolvedPaths.push(path)
