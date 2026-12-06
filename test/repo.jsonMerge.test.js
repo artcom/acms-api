@@ -122,9 +122,9 @@ describe("JSON-level merge of concurrent writes", () => {
     test("rejects a key edited on one side and deleted on the other with 409", async () => {
       const edited = { ...BASE, fieldB: "edited" }
 
-      const first = await mergeStale(WITHOUT_B, edited).catch((e) => e)
-      expect(first.httpCode).toBe(409)
-      expect(first.message).toMatch(/^Merge conflict\n\nx\.json/)
+      const error = await mergeStale(WITHOUT_B, edited).catch((e) => e)
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toMatch(/^Merge conflict\n\nx\.json/)
     })
 
     test("rejects a key deleted on one side and edited on the other with 409", async () => {
