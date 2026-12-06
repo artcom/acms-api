@@ -143,13 +143,13 @@ The body to replace a single file only looks like this:
 
 Additional properties are:  
 `author`: Will be used as commit author.  
-`updateBranch`: The branch which should be updated to the new commit (default: "master") If it does not exist, the request is rejected with status `400` and creates no commit.
+`updateBranch`: The branch which should be updated to the new commit (default: "master"). If it does not exist, the request is rejected with status `400` and creates no commit.
 
 ### `DELETE /:version/path`
 
 A directory or a single file can be deleted using a DELETE request. The body is expected to contain JSON data containing a `file` or `directory` property.
 
-A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict. If `:parentVersion` is neither a branch nor a commit, the request is rejected with status `404` and creates no commit.
+A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict. If `:version` is neither a branch nor a commit, the request is rejected with status `404` and creates no commit.
 
 #### Examples
 
@@ -171,7 +171,7 @@ Delete a directory:
 
 Additional properties are:  
 `author`: Will be used as commit author.  
-`updateBranch`: The branch which should be updated to the new commit (default: "master") If it does not exist, the request is rejected with status `400` and creates no commit.
+`updateBranch`: The branch which should be updated to the new commit (default: "master"). If it does not exist, the request is rejected with status `400` and creates no commit.
 
 ## Development Setup
 
