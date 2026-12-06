@@ -1,0 +1,264 @@
+const { execFileSync } = require("child_process")
+const Repo = require("../src/repo")
+
+const { createGitFunctions, createTempDir } = require("./helpers")
+
+const BASE = { fieldA: "a", fieldB: "b", fieldC: "c", fieldD: "d", fieldE: "e" }
+const WITHOUT_B = Object.fromEntries(Object.entries(BASE).filter(([key]) => key !== "fieldB"))
+
+describe("JSON-level merge of concurrent writes", () => {
+  let originRepoDir
+  let repo
+  let baseHash
+
+  const originRev = () =>
+    execFileSync("git", ["rev-parse", "master"], { cwd: originRepoDir }).toString().trim()
+
+  const show = (hash, path) =>
+    execFileSync("git", ["show", `${hash}:${path}`], { cwd: repo.path }).toString()
+
+  // starts a fresh origin holding only x.json with the given base content
+  const setup = async (base) => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commit } = createGitFunctions(helperRepoDir)
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+    baseHash = commit("x.json", base)
+    git("push", "origin", "master")
+
+    repo = new Repo(originRepoDir, createTempDir())
+    await repo.init()
+  }
+
+  // ours is a single-file write on the branch head, theirs a stale whole-tree write
+  const mergeStale = async (ours, theirs) => {
+    await repo.replaceFile("master", "master", "x", "test", ours)
+    return repo.replaceDirectory(baseHash, "master", "", "test", { x: theirs })
+  }
+
+  const mergedData = async (hash) => (await repo.getData(hash, "x", false)).data
+
+  describe("with consecutive fields", () => {
+    beforeEach(() => setup(BASE))
+
+    test("keeps both changes: single-file write first, stale whole-tree write second", async () => {
+      const hash = await mergeStale({ ...BASE, fieldC: "changed" }, { ...BASE, fieldD: "changed" })
+
+      expect(await mergedData(hash)).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+      expect(originRev()).toBe(hash)
+    })
+
+    test("keeps both changes: whole-tree write first, stale single-file write second", async () => {
+      await repo.replaceDirectory(baseHash, "master", "", "test", {
+        x: { ...BASE, fieldD: "changed" },
+      })
+      const hash = await repo.replaceFile(baseHash, "master", "x", "test", {
+        ...BASE,
+        fieldC: "changed",
+      })
+
+      expect(await mergedData(hash)).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+    })
+
+    test("keeps both changes of two single-file writes", async () => {
+      await repo.replaceFile("master", "master", "x", "test", { ...BASE, fieldC: "changed" })
+      const hash = await repo.replaceFile(baseHash, "master", "x", "test", {
+        ...BASE,
+        fieldD: "changed",
+      })
+
+      expect(await mergedData(hash)).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+    })
+
+    test("writes valid 2-space JSON without conflict markers", async () => {
+      const hash = await mergeStale({ ...BASE, fieldC: "changed" }, { ...BASE, fieldD: "changed" })
+
+      const raw = show(hash, "x.json")
+      expect(raw).not.toMatch(/^(<<<<<<<|=======|>>>>>>>)/m)
+      expect(raw).toBe(
+        `${JSON.stringify({ ...BASE, fieldC: "changed", fieldD: "changed" }, null, 2)}\n`
+      )
+    })
+
+    test("creates a merge commit with the branch head and the parent as parents", async () => {
+      const headHash = await repo.replaceFile("master", "master", "x", "test", {
+        ...BASE,
+        fieldC: "changed",
+      })
+      const hash = await repo.replaceDirectory(baseHash, "master", "", "test", {
+        x: { ...BASE, fieldD: "changed" },
+      })
+
+      const parents = execFileSync("git", ["rev-list", "--parents", "-n", "1", hash], {
+        cwd: repo.path,
+      })
+        .toString()
+        .trim()
+        .split(" ")
+      expect(parents).toHaveLength(3)
+      expect(parents).toContain(headHash)
+    })
+
+    test("rejects the same field changed to different values with 409 and moves no ref", async () => {
+      await repo.replaceFile("master", "master", "x", "test", { ...BASE, fieldC: "one" })
+      const before = originRev()
+
+      const error = await repo
+        .replaceDirectory(baseHash, "master", "", "test", { x: { ...BASE, fieldC: "two" } })
+        .catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toMatch(/^Merge conflict\n\nx\.json/)
+      expect(originRev()).toBe(before)
+    })
+
+    test("accepts the same field changed to the same value", async () => {
+      const hash = await mergeStale({ ...BASE, fieldC: "same" }, { ...BASE, fieldC: "same" })
+
+      expect(await mergedData(hash)).toEqual({ ...BASE, fieldC: "same" })
+    })
+
+    test("rejects a key edited on one side and deleted on the other with 409", async () => {
+      const edited = { ...BASE, fieldB: "edited" }
+
+      const first = await mergeStale(WITHOUT_B, edited).catch((e) => e)
+      expect(first.httpCode).toBe(409)
+      expect(first.message).toMatch(/^Merge conflict\n\nx\.json/)
+    })
+
+    test("rejects a key deleted on one side and edited on the other with 409", async () => {
+      const error = await mergeStale({ ...BASE, fieldB: "edited" }, WITHOUT_B).catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+    })
+
+    test("applies a deletion on one side when the other side left the key untouched", async () => {
+      const hash = await mergeStale(WITHOUT_B, { ...BASE, fieldD: "changed" })
+
+      expect(await mergedData(hash)).toEqual({ ...WITHOUT_B, fieldD: "changed" })
+    })
+
+    test("applies a deletion of the stale side when the head left the key untouched", async () => {
+      const hash = await mergeStale({ ...BASE, fieldD: "changed" }, WITHOUT_B)
+
+      expect(await mergedData(hash)).toEqual({ ...WITHOUT_B, fieldD: "changed" })
+    })
+  })
+
+  describe("with arrays and nested objects", () => {
+    const NESTED = { a: { b: 1, c: 2 }, list: [1, 2], other: 1 }
+    beforeEach(() => setup(NESTED))
+
+    test("rejects an array changed differently on both sides with 409", async () => {
+      const error = await mergeStale(
+        { ...NESTED, list: [1, 3] },
+        { ...NESTED, list: [1, 4] }
+      ).catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+    })
+
+    test("takes an array changed on the head side only", async () => {
+      const hash = await mergeStale({ ...NESTED, list: [9] }, { ...NESTED, other: 2 })
+
+      expect(await mergedData(hash)).toEqual({ ...NESTED, list: [9], other: 2 })
+    })
+
+    test("takes an array changed on the stale side only", async () => {
+      const hash = await mergeStale({ ...NESTED, other: 2 }, { ...NESTED, list: [9] })
+
+      expect(await mergedData(hash)).toEqual({ ...NESTED, list: [9], other: 2 })
+    })
+
+    test("merges nested objects per key", async () => {
+      const hash = await mergeStale(
+        { ...NESTED, a: { b: 10, c: 2 } },
+        { ...NESTED, a: { b: 1, c: 20 } }
+      )
+
+      expect(await mergedData(hash)).toEqual({ ...NESTED, a: { b: 10, c: 20 } })
+    })
+
+    test("rejects a nested key changed to different values with 409", async () => {
+      const error = await mergeStale(
+        { ...NESTED, a: { b: 10, c: 2 } },
+        { ...NESTED, a: { b: 11, c: 2 } }
+      ).catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+    })
+
+    test("rejects an object changed to a scalar on one side and edited on the other with 409", async () => {
+      const error = await mergeStale({ ...NESTED, a: { b: 10, c: 2 } }, { ...NESTED, a: 5 }).catch(
+        (e) => e
+      )
+
+      expect(error.httpCode).toBe(409)
+    })
+
+    test("keeps different keys added on both sides", async () => {
+      const hash = await mergeStale({ ...NESTED, newOne: 1 }, { ...NESTED, newTwo: 2 })
+
+      expect(await mergedData(hash)).toEqual({ ...NESTED, newOne: 1, newTwo: 2 })
+    })
+
+    test("keeps a key added with the same value on both sides once", async () => {
+      const hash = await mergeStale({ ...NESTED, added: 1 }, { ...NESTED, added: 1 })
+
+      const raw = show(hash, "x.json")
+      expect(JSON.parse(raw)).toEqual({ ...NESTED, added: 1 })
+      expect(raw.match(/"added"/g)).toHaveLength(1)
+    })
+
+    test("rejects a key added with different values on both sides with 409", async () => {
+      const error = await mergeStale({ ...NESTED, added: 1 }, { ...NESTED, added: 2 }).catch(
+        (e) => e
+      )
+
+      expect(error.httpCode).toBe(409)
+    })
+  })
+
+  describe("with a file that is not strict JSON", () => {
+    const RAW = `{
+  // a comment
+  "fieldA": "a",
+  "fieldB": "b",
+  "fieldC": "c"
+}
+`
+    beforeEach(async () => {
+      originRepoDir = createTempDir()
+      const helperRepoDir = createTempDir()
+      const { git, commitRaw } = createGitFunctions(helperRepoDir)
+      git("init", "--bare", originRepoDir)
+      git("clone", originRepoDir, helperRepoDir)
+      baseHash = commitRaw("x.json", RAW)
+      git("push", "origin", "master")
+
+      repo = new Repo(originRepoDir, createTempDir())
+      await repo.init()
+    })
+
+    test("keeps the git conflict report with 409 on neighbouring-line edits", async () => {
+      await repo.replaceFile("master", "master", "x", "test", {
+        fieldA: "a",
+        fieldB: "one",
+        fieldC: "c",
+      })
+      const before = originRev()
+
+      const error = await repo
+        .replaceDirectory(baseHash, "master", "", "test", {
+          x: { fieldA: "a", fieldB: "b", fieldC: "two" },
+        })
+        .catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toMatch(/^Merge conflict\n\nx\.json/)
+      expect(error.message).toContain("<<<<<<< ours")
+      expect(originRev()).toBe(before)
+    })
+  })
+})
