@@ -5,7 +5,7 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
 ## Context and goal
 - `commitAndMerge` (`src/repo.js:372`) fails on edits to neighbouring lines, via git's line-based merge.
 - Real conflicts throw a plain `Error`, so routes answer `500`.
-- Goal: three-way merge JSON per key after git reports conflicts.
+- Goal: three-way merge JSON per key for every JSON file both sides changed.
 - Real conflicts answer `409` with the unchanged `Merge conflict\n\n<report>` message.
 
 ## Acceptance criteria
@@ -19,7 +19,7 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
 8. Two files edited, one conflicting only by line, still merge. Non-JSON files and file-delete vs edit still give 409 with the git report.
 9. The report lists unresolved paths only. The merged file is valid 2-space JSON with no markers.
 10. `PUT /:hash/…` real conflict gives route status 409 and a `Merge conflict` body. Adjacent edits give 200 with `Git-Commit-Hash`.
-11. `DELETE` real conflict gives 409. Whole-tree write against a branch still gives 409, unknown hash still gives 500, and clean git merges are untouched.
+11. `DELETE` real conflict gives 409. Whole-tree write against a branch still gives 409, unknown hash still gives 500, and files changed on one side only keep git's merge.
 
 ## nodegit 0.27 API (checked in headers only)
 - `node_modules/nodegit/build/Release` holds only `git2.a`, `acquireOpenSSL.node` and `configureLibssh2.node`. No `nodegit.node` exists, so the build is unfinished and no call below was run.
@@ -41,10 +41,12 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
 - After that `index.hasConflicts()` is `0`, and `index.writeTreeTo(repo)` writes a tree with the merged blob at mode `100644`.
 
 ## Design
-- `src/repo.js`: `commitAndMerge` resolves conflicts after `index.hasConflicts()`.
-  - `resolveJsonConflicts(repo, index)` returns the unresolved paths.
-  - Candidate: unique conflicted paths, ending `.json`, with all three stages.
-  - Parse each stage with strict `JSON.parse` (not JSON5, which would drop comments), else unresolved.
+- `src/repo.js`: `commitAndMerge` runs `mergeJsonFiles(repo, oursCommit, theirsCommit, index)` after every `Git.Merge.commits` (changed in review round 1, see below).
+  - It returns the unresolved paths.
+  - Candidate: `.json` paths changed on both sides (`Git.Diff.treeToTree` base→ours and base→theirs, base from `Git.Merge.base`), present in all three trees, whether git conflicted on them or not.
+  - Parse each version with strict `JSON.parse` (not JSON5, which would drop comments). A `SyntaxError` keeps git's result (clean stays, conflict stays unresolved); other errors are rethrown.
+  - The merged blob replaces git's clean result or its conflict entries as the stage-0 entry. A JSON conflict is unresolved even where git merged cleanly.
+  - Remaining git conflicts (non-JSON, missing side, not strict JSON) are unresolved.
   - On success write `JSON.stringify(merged, null, 2) + "\n"` (what `fse.outputJson` writes) via the flow above.
 - `mergeJson(base, ours, theirs)` returns `{ok, value}`, with a `MISSING` sentinel for absent keys:
   - If ours deep-equals theirs, take ours.
@@ -55,12 +57,18 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
   - Build objects with `Object.fromEntries` so a `__proto__` key stays an own property.
   - Top-level non-object files fall into the atomic rule.
 - Unresolved paths remain: throw an error with `httpCode = 409` and `Merge conflict\n\n${report}`.
-  - `createConflictReport` runs on unresolved paths only, with `Git.Checkout.index` limited to them (`paths` option) so resolved files are not rewritten.
-  - The format is unchanged.
+  - `createConflictReport` runs on unresolved paths only, with `Git.Checkout.index` limited to the git-conflicted ones (`paths` with `DISABLE_PATHSPEC_MATCH`) so resolved files are not rewritten.
+  - The format is unchanged for git-conflicted paths. A path git merged cleanly but the JSON merge rejected has no markers; it is listed as the path followed by `conflicting changes to the same keys`.
 - No unresolved paths: continue to `index.writeTreeTo(repo)` and the merge commit as now.
 - `src/routes.js:~120`: `deleteData` catch uses `error.httpCode || 500`.
-- Trade-off: resolve in the in-memory index, not by editing text, so git stays authoritative and clean merges are untouched.
-- Load: per conflicted JSON file three blob reads, one parse, one blob write. No tree walk.
+- Trade-off: resolve in the in-memory index, not by editing text, so git stays authoritative for files changed on one side and for non-JSON files.
+- Load: two tree diffs against the merge base, then per JSON file changed on both sides three blob reads, one parse, one blob write.
+
+## Review round 1
+- Running the JSON merge only on git conflicts missed clean line merges that are wrong for JSON. A key added first on one side and last on the other produced a blob with the key twice, one value lost. Distant array elements changed on both sides merged element-wise.
+- Fix: run the JSON merge for every `.json` file changed on both sides, replacing git's clean result too, and answer `409` where the JSON merge conflicts (design above).
+- Tests added: both reproductions, a distant both-sides edit that still merges, and one file merged per key next to a clean change of another file.
+- Report checkout uses `DISABLE_PATHSPEC_MATCH` so paths are not globs. Only `SyntaxError` counts as not strict JSON; other errors are rethrown, not turned into `409`.
 
 ## Increments
 1. Spike test in `test/repo.replaceData.test.js`: neighbouring-line edits, expected 200. Run it red, then try the API flow in a scratch script and record which calls work in this plan.

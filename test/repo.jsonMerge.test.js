@@ -146,6 +146,44 @@ describe("JSON-level merge of concurrent writes", () => {
     })
   })
 
+  describe("with edits git merges cleanly line by line", () => {
+    beforeEach(() => setup(BASE))
+
+    test("rejects a key added with different values at distant lines with 409", async () => {
+      await repo.replaceFile("master", "master", "x", "test", { x: 1, ...BASE })
+      const before = originRev()
+
+      const error = await repo
+        .replaceDirectory(baseHash, "master", "", "test", { x: { ...BASE, x: 2 } })
+        .catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toBe("Merge conflict\n\nx.json\n\nconflicting changes to the same keys")
+      expect(originRev()).toBe(before)
+    })
+
+    test("merges distant edits per key into 2-space JSON", async () => {
+      const hash = await mergeStale({ ...BASE, fieldA: "changed" }, { ...BASE, fieldE: "changed" })
+
+      expect(show(hash, "x.json")).toBe(
+        `${JSON.stringify({ ...BASE, fieldA: "changed", fieldE: "changed" }, null, 2)}\n`
+      )
+    })
+  })
+
+  describe("with a long array", () => {
+    beforeEach(() => setup({ l: [1, 2, 3, 4, 5, 6] }))
+
+    test("rejects distant elements changed on both sides with 409", async () => {
+      const error = await mergeStale({ l: [9, 2, 3, 4, 5, 6] }, { l: [1, 2, 3, 4, 5, 8] }).catch(
+        (e) => e
+      )
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toMatch(/^Merge conflict\n\nx\.json\n\n/)
+    })
+  })
+
   describe("with arrays and nested objects", () => {
     const NESTED = { a: { b: 1, c: 2 }, list: [1, 2], other: 1 }
     beforeEach(() => setup(NESTED))

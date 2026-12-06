@@ -30,7 +30,7 @@
 - `fileContent` path resolution (#17) changes.
 
 ### Limits
-- Resolution runs after `Git.Merge.commits` reports conflicts, only for `.json` files with a base, ours and theirs version, all JSON-parsable; clean git merges stay untouched.
+- Resolution runs for every `.json` file both sides changed relative to the merge base, with a base, ours and theirs version, all strict-JSON-parsable, whether git's line merge of it was clean or not; it replaces git's result, since a clean line merge can duplicate keys or mix array elements. Other files keep git's merge.
 - Merge rule: per key, recursive for plain objects; arrays and scalars are atomic; edit-vs-delete is a conflict.
 - Merged JSON is written pretty-printed with 2 spaces, like every other write.
 - No change to request bodies, the `Git-Commit-Hash` header, or other error statuses.
@@ -55,5 +55,5 @@
 - Other API clients – may treat `500` as conflict → must handle `409`.
 
 ### Load
-- Conflict resolution – one blob read ×3 and one parse per conflicted JSON file, only on conflict – bounded by files git reports as conflicting.
+- Conflict resolution – two tree diffs against the merge base, plus one blob read ×3 and one parse per JSON file changed on both sides – only when the branch moved since the parent.
 - Merged file written once per resolved file – one blob each, no loops over the whole tree.

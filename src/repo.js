@@ -13,6 +13,7 @@ const NEEDS_FETCH_TIMEOUT = 1000
 const QUERY_RETRY_DELAY = 10000
 const WHOLE_TREE_BRANCH_ERROR =
   "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI."
+const JSON_CONFLICT_REASON = "conflicting changes to the same keys"
 const CONFLICT_REGEXP = /(?:[^\r\n]*\n)?<<<<<<< ours[\s\S]*?>>>>>>> theirs(?:\n[^\r\n]*)?/g
 
 module.exports = class Repo {
@@ -387,7 +388,7 @@ async function commitAndMerge(repo, parentCommit, branchCommit, treeOid, author,
     return commit.sha()
   } else {
     const index = await Git.Merge.commits(repo, branchCommit, commit)
-    const unresolvedPaths = index.hasConflicts() ? await resolveJsonConflicts(repo, index) : []
+    const unresolvedPaths = await mergeJsonFiles(repo, branchCommit, commit, index)
     if (unresolvedPaths.length > 0) {
       const conflictReport = await createConflictReport(repo, index, unresolvedPaths)
       const error = new Error(`Merge conflict\n\n${conflictReport}`)
@@ -434,16 +435,26 @@ async function isAncestor(repo, ancestorCommit, commit) {
   return ancestorCommit.id().equal(baseCommitOid)
 }
 
-// Merges conflicted JSON files per key in the in-memory merge index and stages the results.
-// Returns the paths that stay conflicted: non-JSON files, files missing on a side, files that are
-// not strict JSON on every side and files with conflicting keys.
-async function resolveJsonConflicts(repo, index) {
-  const unresolvedPaths = []
+// Merges every JSON file both sides changed per key in the in-memory merge index and stages the
+// results, replacing git's line merge even where it was clean, since that can duplicate keys or
+// mix array elements. Returns the paths that stay conflicted: git conflicts that are not JSON, miss
+// a side or are not strict JSON on every side, and JSON files with conflicting keys.
+async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
+  const baseCommit = await repo.getCommit(await Git.Merge.base(repo, oursCommit, theirsCommit))
+  const [baseTree, oursTree, theirsTree] = await Promise.all(
+    [baseCommit, oursCommit, theirsCommit].map((commit) => commit.getTree())
+  )
+  const oursPaths = await getChangedPaths(repo, baseTree, oursTree)
+  const theirsPaths = await getChangedPaths(repo, baseTree, theirsTree)
+  const jsonPaths = [...oursPaths].filter((path) => path.endsWith(".json") && theirsPaths.has(path))
 
-  for (const path of getConflictPaths(index)) {
-    const { ancestor_out: base, our_out: ours, their_out: theirs } = await index.conflictGet(path)
-    if (!path.endsWith(".json") || !base || !ours || !theirs) {
-      unresolvedPaths.push(path)
+  // conflicted paths stay in the index and are collected from it below
+  const unresolvedPaths = []
+  for (const path of jsonPaths) {
+    const [base, ours, theirs] = await Promise.all(
+      [baseTree, oursTree, theirsTree].map((tree) => getBlobEntry(tree, path))
+    )
+    if (!base || !ours || !theirs) {
       continue
     }
 
@@ -454,7 +465,7 @@ async function resolveJsonConflicts(repo, index) {
       )
       result = mergeJson(baseJson, oursJson, theirsJson)
     } catch (error) {
-      result = { ok: false }
+      continue
     }
     if (!result.ok) {
       unresolvedPaths.push(path)
@@ -464,24 +475,47 @@ async function resolveJsonConflicts(repo, index) {
     // same output as fse.outputJson with 2 spaces
     const content = Buffer.from(`${JSON.stringify(result.value, null, 2)}\n`)
     const blobOid = await Git.Blob.createFromBuffer(repo, content, content.length)
-    const mode = ours.mode
 
-    index.conflictRemove(path)
+    if (hasConflict(index, path)) {
+      index.conflictRemove(path)
+    }
     const entry = new Git.IndexEntry()
     entry.path = path
-    entry.mode = mode
+    entry.mode = ours.filemode()
     entry.id = blobOid
     entry.flags = 0
     entry.flagsExtended = 0
     await index.add(entry)
   }
 
-  return unresolvedPaths
+  const conflictPaths = getConflictPaths(index)
+  return [...conflictPaths, ...unresolvedPaths.filter((path) => !conflictPaths.includes(path))]
+}
+
+async function getChangedPaths(repo, oldTree, newTree) {
+  const diff = await Git.Diff.treeToTree(repo, oldTree, newTree)
+  const paths = new Set()
+  for (let i = 0; i < diff.numDeltas(); i++) {
+    const delta = diff.getDelta(i)
+    paths.add(delta.oldFile().path())
+    paths.add(delta.newFile().path())
+  }
+  return paths
+}
+
+// Returns the blob entry at path in tree, or null if there is none.
+async function getBlobEntry(tree, path) {
+  const entry = await tree.getEntry(path).catch(() => null)
+  return entry && entry.isBlob() ? entry : null
 }
 
 async function readJsonBlob(repo, entry) {
-  const blob = await Git.Blob.lookup(repo, entry.id)
+  const blob = await Git.Blob.lookup(repo, entry.id())
   return JSON.parse(blob.content().toString("utf-8"))
+}
+
+function hasConflict(index, path) {
+  return index.entries().some((entry) => entry.path === path && Git.Index.entryIsConflict(entry))
 }
 
 function getConflictPaths(index) {
@@ -492,12 +526,19 @@ function getConflictPaths(index) {
     .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
 }
 
-// Lists the conflicts of paths, checking out only them so resolved files are not rewritten.
+// Lists the conflicts of paths, checking out only the git-conflicted ones so resolved files are not
+// rewritten. Paths that git merged cleanly but the JSON merge rejected have no markers to list.
 async function createConflictReport(repo, index, paths) {
-  await Git.Checkout.index(repo, index, { paths })
+  const conflictPaths = paths.filter((path) => hasConflict(index, path))
+  if (conflictPaths.length > 0) {
+    await Git.Checkout.index(repo, index, { paths: conflictPaths })
+  }
 
   return paths
     .map((path) => {
+      if (!conflictPaths.includes(path)) {
+        return `${path}\n\n${JSON_CONFLICT_REASON}`
+      }
       const content = fse.readFileSync(`${repo.workdir()}${path}`, "utf-8")
       const conflicts = [...content.matchAll(CONFLICT_REGEXP)].map(([conflict]) => conflict)
       return `${path}\n\n${conflicts.join("\n\n")}`
