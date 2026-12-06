@@ -35,7 +35,7 @@ Served:                           "Hello World."
 
 Returns the contents of the repo at the given version as a single JSON object.
 
-Version can either be a Git commit hash or a reference. The response will contain the Git commit hash in the `Git-Commit-Hash` header.
+Version can either be a Git commit hash or a reference. The response will contain the Git commit hash in the `Git-Commit-Hash` header. If the version is neither a branch nor a commit, the request is rejected with status `404`.
 
 The returned object contains the contents of every file in the root of the repo in a property named like the file (without extension). For every directory, it contains another object with the same structure.
 
@@ -97,7 +97,7 @@ The `listFiles` parameter returns a flat structure with every file in `path` and
 
 The content of a directory or single file can be replaced using a PUT request. The body is expected to contain JSON data for all files and subdirectories or a file. The intended workflow is to query a path using `GET /:version/path`, make the desired changes to the data and send the whole data back via `PUT /:parentVersion/path`.
 
-A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict.
+A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict. If `:parentVersion` is neither a branch nor a commit, the request is rejected with status `404` and creates no commit.
 
 Writing `files` (the whole data of a directory) requires a commit hash as `:parentVersion`. If a branch name is given instead, the request is rejected with status `409` and creates no commit:
 
@@ -143,13 +143,13 @@ The body to replace a single file only looks like this:
 
 Additional properties are:  
 `author`: Will be used as commit author.  
-`updateBranch`: The branch which should be updated to the new commit (default: "master").
+`updateBranch`: The branch which should be updated to the new commit (default: "master") If it does not exist, the request is rejected with status `400` and creates no commit.
 
 ### `DELETE /:version/path`
 
 A directory or a single file can be deleted using a DELETE request. The body is expected to contain JSON data containing a `file` or `directory` property.
 
-A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict.
+A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict. If `:parentVersion` is neither a branch nor a commit, the request is rejected with status `404` and creates no commit.
 
 #### Examples
 
@@ -171,7 +171,7 @@ Delete a directory:
 
 Additional properties are:  
 `author`: Will be used as commit author.  
-`updateBranch`: The branch which should be updated to the new commit (default: "master").
+`updateBranch`: The branch which should be updated to the new commit (default: "master") If it does not exist, the request is rejected with status `400` and creates no commit.
 
 ## Development Setup
 

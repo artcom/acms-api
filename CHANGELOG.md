@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file. The format is b
 - A real merge conflict (same field changed on both sides) now answers `409` instead of `500` for `PUT` and `DELETE`; the message still starts with `Merge conflict`. Clients treating `500` as a conflict must handle `409`. Upgrade acms-ui to 2.23.1 (accepts `409`) first or together with this release; acms-ui 2.23.0 shows a generic error on a real conflict until the tab is reloaded.
 - `PUT /:parentVersion/path` with `fileContent` is rejected with status `409` and no commit when both `X.json` and `X/index.json` exist. Clients using `fileContent` must handle this status.
 - `PUT /:parentVersion/path` with `fileContent` to the root path (empty, `.` or `./`) is rejected with status `400` and no commit. Previously it wrote the root `index.json`.
+- An unknown branch or commit in the URL (`GET`, `PUT`, `DELETE`) now answers `404` instead of `500`; the message is unchanged. An unknown `updateBranch` in a `PUT` or `DELETE` body answers `400` instead of `500`. Clients treating `500` as the signal for an unknown ref must handle `404` and `400`.
 
 ## 4.0.1 - 2026-12-05
 
