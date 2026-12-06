@@ -98,7 +98,14 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
 
 ## Risks and decisions
 - The nodegit flow is unverified until `nodegit.node` is built; increment 1 confirms it.
-- Decided: strict `JSON.parse`; a file that only JSON5 parses stays a line-merge conflict (409), so comments are never lost.
+- Decided: strict `JSON.parse` for ours and theirs; a file where either side only JSON5 parses stays a line-merge conflict (409), so comments are never lost. The base is parsed with JSON5 (see review round 2).
 - Decided: same key added on both sides with different objects is a conflict, matching acms-ui's "same entity id created on both sides" fallback.
 - Decided: merged key order is ours (branch head) first, then keys only theirs added.
 - Decided: existing conflict tests (`replaceData.test.js:139`, `:261`) additionally assert `httpCode` 409; deliberate change.
+
+## Review round 2
+- Conflict paths are computed once into a Set in `mergeJsonFiles` and passed to `createConflictReport`; no index scan per file.
+- The base is parsed with JSON5, ours and theirs stay strict, so a commented base no longer forces a line merge when both sides were rewritten as strict JSON. README and spec Limits updated; the existing "not strict JSON" test now has a raw commented side on ours.
+- `Git.Merge.base` gets `.id()` like `isAncestor`.
+- New tests: commented base (clean per-key merge, git-clean key collision 409), subdirectory file (per-key merge, git-clean collision naming `dir/sub/x.json`).
+- README PUT/DELETE wording now covers files one side added or deleted.

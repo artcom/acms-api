@@ -30,7 +30,7 @@
 - `fileContent` path resolution (#17) changes.
 
 ### Limits
-- Resolution runs for every `.json` file both sides changed relative to the merge base, with a base, ours and theirs version, all strict-JSON-parsable, whether git's line merge of it was clean or not; it replaces git's result, since a clean line merge can duplicate keys or mix array elements. Other files keep git's merge.
+- Resolution runs for every `.json` file both sides changed relative to the merge base, with a base, ours and theirs version; ours and theirs must be strict-JSON-parsable, the base may be JSON5 since it is never written back, whether git's line merge of it was clean or not; it replaces git's result, since a clean line merge can duplicate keys or mix array elements. Other files keep git's merge.
 - Merge rule: per key, recursive for plain objects; arrays and scalars are atomic; edit-vs-delete is a conflict.
 - Merged JSON is written pretty-printed with 2 spaces, like every other write.
 - No change to request bodies, the `Git-Commit-Hash` header, or other error statuses.
