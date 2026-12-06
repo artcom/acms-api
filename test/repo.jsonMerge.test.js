@@ -288,44 +288,118 @@ describe("JSON-level merge of concurrent writes", () => {
     })
   })
 
-  describe("with a file that is not strict JSON", () => {
+  describe("with a base file holding a comment", () => {
     const RAW = `{
-  // a comment
   "fieldA": "a",
   "fieldB": "b",
-  "fieldC": "c"
+  "fieldC": "c",
+  // a comment
+  "fieldD": "d",
+  "fieldE": "e"
 }
 `
+    const FIELDS = BASE
+    let helper
+
     beforeEach(async () => {
       originRepoDir = createTempDir()
       const helperRepoDir = createTempDir()
-      const { git, commitRaw } = createGitFunctions(helperRepoDir)
-      git("init", "--bare", originRepoDir)
-      git("clone", originRepoDir, helperRepoDir)
-      baseHash = commitRaw("x.json", RAW)
-      git("push", "origin", "master")
+      helper = createGitFunctions(helperRepoDir)
+      helper.git("init", "--bare", originRepoDir)
+      helper.git("clone", originRepoDir, helperRepoDir)
+      baseHash = helper.commitRaw("x.json", RAW)
+      helper.git("push", "origin", "master")
 
       repo = new Repo(originRepoDir, createTempDir())
       await repo.init()
     })
 
-    test("keeps the git conflict report with 409 on neighbouring-line edits", async () => {
-      await repo.replaceFile("master", "master", "x", "test", {
-        fieldA: "a",
-        fieldB: "one",
-        fieldC: "c",
+    test("merges per key, since the base is only read", async () => {
+      await repo.replaceFile("master", "master", "x", "test", { k1: 1, ...FIELDS })
+
+      const hash = await repo.replaceDirectory(baseHash, "master", "", "test", {
+        x: { ...FIELDS, k2: 2 },
       })
+
+      expect(await mergedData(hash)).toEqual({ k1: 1, ...FIELDS, k2: 2 })
+    })
+
+    test("rejects a key added with different values at distant lines with 409", async () => {
+      await repo.replaceFile("master", "master", "x", "test", { k: 1, ...FIELDS })
+      const before = originRev()
+
+      const error = await repo
+        .replaceDirectory(baseHash, "master", "", "test", { x: { ...FIELDS, k: 2 } })
+        .catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toBe("Merge conflict\n\nx.json\n\nconflicting changes to the same keys")
+      expect(originRev()).toBe(before)
+    })
+
+    test("keeps the git conflict report with 409 when a side still has a comment", async () => {
+      helper.commitRaw("x.json", RAW.replace('"b"', '"one"'))
+      helper.git("push", "origin", "master")
       const before = originRev()
 
       const error = await repo
         .replaceDirectory(baseHash, "master", "", "test", {
-          x: { fieldA: "a", fieldB: "b", fieldC: "two" },
+          x: { ...BASE, fieldC: "two" },
         })
         .catch((e) => e)
 
       expect(error.httpCode).toBe(409)
       expect(error.message).toMatch(/^Merge conflict\n\nx\.json/)
       expect(error.message).toContain("<<<<<<< ours")
+      expect(originRev()).toBe(before)
+    })
+  })
+
+  describe("with a file in a subdirectory", () => {
+    beforeEach(async () => {
+      originRepoDir = createTempDir()
+      const helperRepoDir = createTempDir()
+      const { git, commit } = createGitFunctions(helperRepoDir)
+      git("init", "--bare", originRepoDir)
+      git("clone", originRepoDir, helperRepoDir)
+      baseHash = commit("dir/sub/x.json", BASE)
+      git("push", "origin", "master")
+
+      repo = new Repo(originRepoDir, createTempDir())
+      await repo.init()
+    })
+
+    test("merges neighbouring-line edits per key", async () => {
+      await repo.replaceFile("master", "master", "dir/sub/x", "test", {
+        ...BASE,
+        fieldC: "changed",
+      })
+
+      const hash = await repo.replaceDirectory(baseHash, "master", "dir", "test", {
+        "sub/x": { ...BASE, fieldD: "changed" },
+      })
+
+      expect((await repo.getData(hash, "dir/sub/x", false)).data).toEqual({
+        ...BASE,
+        fieldC: "changed",
+        fieldD: "changed",
+      })
+    })
+
+    test("rejects a git-clean key collision with 409 naming the file", async () => {
+      await repo.replaceFile("master", "master", "dir/sub/x", "test", { x: 1, ...BASE })
+      const before = originRev()
+
+      const error = await repo
+        .replaceDirectory(baseHash, "master", "dir", "test", {
+          "sub/x": { ...BASE, x: 2 },
+        })
+        .catch((e) => e)
+
+      expect(error.httpCode).toBe(409)
+      expect(error.message).toBe(
+        "Merge conflict\n\ndir/sub/x.json\n\nconflicting changes to the same keys"
+      )
       expect(originRev()).toBe(before)
     })
   })
