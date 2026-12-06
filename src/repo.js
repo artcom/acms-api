@@ -331,11 +331,21 @@ function delay(time) {
 }
 
 async function getCommitForUpdateBranch(repo, reference) {
-  return repo.getReferenceCommit(`refs/remotes/origin/${reference}`).catch(() => {
+  return repo.getReferenceCommit(`refs/remotes/origin/${reference}`).catch((cause) => {
     const error = new Error("Invalid or missing update branch")
-    error.httpCode = 400
+    if (cause.errno === Git.Error.CODE.ENOTFOUND || cause.errno === Git.Error.CODE.EINVALIDSPEC) {
+      error.httpCode = 400
+    }
     throw error
   })
+}
+
+// nodegit reports an unparsable OID (e.g. a branch name or abbreviated hash) without an errno.
+function isNotFoundOrUnparsable(error) {
+  return (
+    error.errno === Git.Error.CODE.ENOTFOUND ||
+    (error.errno === undefined && /unable to parse OID/.test(error.message))
+  )
 }
 
 // Resolves version to a commit, a branch name wins over a commit hash.
@@ -348,7 +358,9 @@ async function resolveVersion(repo, version) {
       return { commit: await repo.getCommit(version), isBranch: false }
     } catch (commitError) {
       const error = new Error(`Branch or commit not found: '${version}'`)
-      error.httpCode = 404
+      if (isNotFoundOrUnparsable(commitError)) {
+        error.httpCode = 404
+      }
       throw error
     }
   }
