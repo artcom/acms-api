@@ -388,9 +388,19 @@ async function commitAndMerge(repo, parentCommit, branchCommit, treeOid, author,
     return commit.sha()
   } else {
     const index = await Git.Merge.commits(repo, branchCommit, commit)
-    const unresolvedPaths = await mergeJsonFiles(repo, branchCommit, commit, index)
+    const { unresolvedPaths, gitConflictPaths } = await mergeJsonFiles(
+      repo,
+      branchCommit,
+      commit,
+      index
+    )
     if (unresolvedPaths.length > 0) {
-      const conflictReport = await createConflictReport(repo, index, unresolvedPaths)
+      const conflictReport = await createConflictReport(
+        repo,
+        index,
+        unresolvedPaths,
+        gitConflictPaths
+      )
       const error = new Error(`Merge conflict\n\n${conflictReport}`)
       error.httpCode = 409
       throw error
@@ -437,10 +447,12 @@ async function isAncestor(repo, ancestorCommit, commit) {
 
 // Merges every JSON file both sides changed per key in the in-memory merge index and stages the
 // results, replacing git's line merge even where it was clean, since that can duplicate keys or
-// mix array elements. Returns the paths that stay conflicted: git conflicts that are not JSON, miss
+// mix array elements. Returns the paths that stay conflicted (unresolvedPaths) and the ones still conflicted in git (gitConflictPaths): git conflicts that are not JSON, miss
 // a side or are not strict JSON on every side, and JSON files with conflicting keys.
 async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
-  const baseCommit = await repo.getCommit(await Git.Merge.base(repo, oursCommit, theirsCommit))
+  const baseCommit = await repo.getCommit(
+    await Git.Merge.base(repo, oursCommit.id(), theirsCommit.id())
+  )
   const [baseTree, oursTree, theirsTree] = await Promise.all(
     [baseCommit, oursCommit, theirsCommit].map((commit) => commit.getTree())
   )
@@ -448,7 +460,8 @@ async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
   const theirsPaths = await getChangedPaths(repo, baseTree, theirsTree)
   const jsonPaths = [...oursPaths].filter((path) => path.endsWith(".json") && theirsPaths.has(path))
 
-  // conflicted paths stay in the index and are collected from it below
+  // conflicted paths stay in the index; collected once instead of scanning the index per file
+  const gitConflictPaths = getConflictPaths(index)
   const unresolvedPaths = []
   for (const path of jsonPaths) {
     const [base, ours, theirs] = await Promise.all(
@@ -461,7 +474,7 @@ async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
     let result
     try {
       const [baseJson, oursJson, theirsJson] = await Promise.all(
-        [base, ours, theirs].map((entry) => readJsonBlob(repo, entry))
+        [base, ours, theirs].map((entry, i) => readJsonBlob(repo, entry, i === 0))
       )
       result = mergeJson(baseJson, oursJson, theirsJson)
     } catch (error) {
@@ -479,8 +492,9 @@ async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
     const content = Buffer.from(`${JSON.stringify(result.value, null, 2)}\n`)
     const blobOid = await Git.Blob.createFromBuffer(repo, content, content.length)
 
-    if (hasConflict(index, path)) {
+    if (gitConflictPaths.has(path)) {
       index.conflictRemove(path)
+      gitConflictPaths.delete(path)
     }
     const entry = new Git.IndexEntry()
     entry.path = path
@@ -491,8 +505,13 @@ async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
     await index.add(entry)
   }
 
-  const conflictPaths = getConflictPaths(index)
-  return [...conflictPaths, ...unresolvedPaths.filter((path) => !conflictPaths.includes(path))]
+  return {
+    unresolvedPaths: [
+      ...gitConflictPaths,
+      ...unresolvedPaths.filter((path) => !gitConflictPaths.has(path)),
+    ],
+    gitConflictPaths,
+  }
 }
 
 async function getChangedPaths(repo, oldTree, newTree) {
@@ -512,27 +531,27 @@ async function getBlobEntry(tree, path) {
   return entry && entry.isBlob() ? entry : null
 }
 
-async function readJsonBlob(repo, entry) {
+// The base is only read, never written back, so it may be JSON5; ours and theirs must be strict
+// JSON so that no comments are lost by rewriting the merged file.
+async function readJsonBlob(repo, entry, lenient) {
   const blob = await Git.Blob.lookup(repo, entry.id())
-  return JSON.parse(blob.content().toString("utf-8"))
-}
-
-function hasConflict(index, path) {
-  return index.entries().some((entry) => entry.path === path && Git.Index.entryIsConflict(entry))
+  const content = blob.content().toString("utf-8")
+  return lenient ? JSON5.parse(content) : JSON.parse(content)
 }
 
 function getConflictPaths(index) {
-  return index
-    .entries()
-    .filter((entry) => Git.Index.entryIsConflict(entry))
-    .map((entry) => entry.path)
-    .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
+  return new Set(
+    index
+      .entries()
+      .filter((entry) => Git.Index.entryIsConflict(entry))
+      .map((entry) => entry.path)
+  )
 }
 
 // Lists the conflicts of paths, checking out only the git-conflicted ones so resolved files are not
 // rewritten. Paths that git merged cleanly but the JSON merge rejected have no markers to list.
-async function createConflictReport(repo, index, paths) {
-  const conflictPaths = paths.filter((path) => hasConflict(index, path))
+async function createConflictReport(repo, index, paths, gitConflictPaths) {
+  const conflictPaths = paths.filter((path) => gitConflictPaths.has(path))
   if (conflictPaths.length > 0) {
     await Git.Checkout.index(repo, index, {
       paths: conflictPaths,
