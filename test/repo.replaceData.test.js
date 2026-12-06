@@ -151,6 +151,7 @@ describe("replace Data", () => {
     const error = await repo
       .replaceDirectory(masterCommitHash, "master", "", "test", files2)
       .catch((e) => e)
+    expect(error.httpCode).toBe(409)
     expect(error.message).toBe(`Merge conflict
 
 rootFile.json
@@ -268,6 +269,7 @@ describe("replace Data with differently formatted files", () => {
       .replaceDirectory(rawCommitHash, "master", "", "test", { fileB: { foo: "bar" } })
       .catch((e) => e)
 
+    expect(error.httpCode).toBe(409)
     expect(error.message).toMatch(/^Merge conflict/)
   })
 })
@@ -926,5 +928,37 @@ describe("replace Data with JSON-level merge", () => {
 
     const { data } = await repo.getData(mergeCommitHash, "file", false)
     expect(data).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+  })
+
+  test("report only the files the JSON merge could not resolve", async () => {
+    await repo.replaceDirectory(baseHash, "master", "", "test", {
+      file: { ...BASE, fieldC: "changed" },
+      other: { foo: "change1" },
+    })
+
+    const error = await repo
+      .replaceDirectory(baseHash, "master", "", "test", {
+        file: { ...BASE, fieldD: "changed" },
+        other: { foo: "change2" },
+      })
+      .catch((e) => e)
+
+    expect(error.httpCode).toBe(409)
+    expect(error.message).toBe(`Merge conflict
+
+other.json
+
+{
+<<<<<<< ours
+  "foo": "change1"
+=======
+  "foo": "change2"
+>>>>>>> theirs
+}`)
+    // the resolved file was not checked out with the conflicts
+    expect(JSON.parse(fse.readFileSync(nodePath.join(repo.path, "file.json"), "utf-8"))).toEqual({
+      ...BASE,
+      fieldD: "changed",
+    })
   })
 })

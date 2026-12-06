@@ -389,7 +389,7 @@ async function commitAndMerge(repo, parentCommit, branchCommit, treeOid, author,
     const index = await Git.Merge.commits(repo, branchCommit, commit)
     const unresolvedPaths = index.hasConflicts() ? await resolveJsonConflicts(repo, index) : []
     if (unresolvedPaths.length > 0) {
-      const conflictReport = await createConflictReport(repo, index)
+      const conflictReport = await createConflictReport(repo, index, unresolvedPaths)
       const error = new Error(`Merge conflict\n\n${conflictReport}`)
       error.httpCode = 409
       throw error
@@ -492,14 +492,11 @@ function getConflictPaths(index) {
     .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
 }
 
-async function createConflictReport(repo, index) {
-  await Git.Checkout.index(repo, index)
+// Lists the conflicts of paths, checking out only them so resolved files are not rewritten.
+async function createConflictReport(repo, index, paths) {
+  await Git.Checkout.index(repo, index, { paths })
 
-  return index
-    .entries()
-    .filter((entry) => Git.Index.entryIsConflict(entry))
-    .map((entry) => entry.path)
-    .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
+  return paths
     .map((path) => {
       const content = fse.readFileSync(`${repo.workdir()}${path}`, "utf-8")
       const conflicts = [...content.matchAll(CONFLICT_REGEXP)].map(([conflict]) => conflict)
