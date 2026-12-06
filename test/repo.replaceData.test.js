@@ -888,3 +888,43 @@ describe("replace file with node layouts", () => {
     }
   )
 })
+
+describe("replace Data with JSON-level merge", () => {
+  const BASE = { fieldA: "a", fieldB: "b", fieldC: "c", fieldD: "d", fieldE: "e" }
+  let repo
+  let originRepoDir
+  let baseHash
+
+  beforeAll(async () => {
+    originRepoDir = createTempDir()
+    const helperRepoDir = createTempDir()
+    const { git, commit } = createGitFunctions(helperRepoDir)
+
+    git("init", "--bare", originRepoDir)
+    git("clone", originRepoDir, helperRepoDir)
+
+    commit("other.json", { foo: "bar" })
+    baseHash = commit("file.json", BASE)
+    git("push", "origin", "master")
+  })
+
+  beforeEach(async () => {
+    const originRepoDirCopy = createTempDir()
+    await copyAll(originRepoDir, originRepoDirCopy)
+
+    repo = new Repo(originRepoDirCopy, createTempDir())
+    await repo.init()
+  })
+
+  test("merge single-file write and stale whole-tree write on neighbouring lines", async () => {
+    await repo.replaceFile("master", "master", "file", "test", { ...BASE, fieldC: "changed" })
+
+    const mergeCommitHash = await repo.replaceDirectory(baseHash, "master", "", "test", {
+      file: { ...BASE, fieldD: "changed" },
+      other: { foo: "bar" },
+    })
+
+    const { data } = await repo.getData(mergeCommitHash, "file", false)
+    expect(data).toEqual({ ...BASE, fieldC: "changed", fieldD: "changed" })
+  })
+})

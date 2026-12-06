@@ -31,6 +31,15 @@ Spec: `docs/plans/json-level-merge.spec.md`. Ticket: acms-api#16. No CLAUDE.md o
 - Unverified: whether entry mutation works. Whether `add` accepts an in-memory index without a repo. Whether `conflictRemove` frees the entry memory, so copy `path` and `mode` first.
 - Fallback if `add` fails: `Git.Merge.commits` with `Git.Merge.FILE_FAVOR`, no. Ask the caller, since this blocks the design.
 
+### Increment 1 results (run with the built `nodegit.node`, Node 18)
+- The spike test (neighbouring-line edits) fails red with `Merge conflict` as expected.
+- A scratch script on a real repo ran the whole flow on the in-memory index from `Git.Merge.commits`; it works.
+- `await index.conflictGet(path)` returns `{ancestor_out, our_out, their_out}`; a missing side is `null` (checked with delete vs edit).
+- `(await Git.Blob.lookup(repo, entry.id)).content()` returns a `Buffer` (no deprecation warning, unlike `rawcontent().toBuffer`).
+- `await Git.Blob.createFromBuffer(repo, buf, buf.length)` returns the blob oid.
+- Used flow: copy `mode` from `our_out`, `index.conflictRemove(path)`, then `index.add(entry)` with a fresh `new Git.IndexEntry()` (`path`, `mode`, `id`, `flags = 0`, `flagsExtended = 0`). No mutation of the conflict entry needed.
+- After that `index.hasConflicts()` is `0`, and `index.writeTreeTo(repo)` writes a tree with the merged blob at mode `100644`.
+
 ## Design
 - `src/repo.js`: `commitAndMerge` resolves conflicts after `index.hasConflicts()`.
   - `resolveJsonConflicts(repo, index)` returns the unresolved paths.
