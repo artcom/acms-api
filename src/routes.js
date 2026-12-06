@@ -118,7 +118,7 @@ module.exports = function routes(repo, log) {
       response.end()
     } catch (error) {
       log.error({ error })
-      response.status(500).json({ error: error.message })
+      response.status(error.httpCode || 500).json({ error: error.message })
     }
   }
 }

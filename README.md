@@ -97,7 +97,7 @@ The `listFiles` parameter returns a flat structure with every file in `path` and
 
 The content of a directory or single file can be replaced using a PUT request. The body is expected to contain JSON data for all files and subdirectories or a file. The intended workflow is to query a path using `GET /:version/path`, make the desired changes to the data and send the whole data back via `PUT /:parentVersion/path`.
 
-A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. If the merge fails, an error will be returned.
+A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict.
 
 Writing `files` (the whole data of a directory) requires a commit hash as `:parentVersion`. If a branch name is given instead, the request is rejected with status `409` and creates no commit:
 
@@ -149,7 +149,7 @@ Additional properties are:
 
 A directory or a single file can be deleted using a DELETE request. The body is expected to contain JSON data containing a `file` or `directory` property.
 
-A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. If the merge fails, an error will be returned.
+A new Git commit will be created and merged if necessary. The response will contain the hash of the new (merge) commit in the `Git-Commit-Hash` header. Concurrent edits to the same JSON file are merged per key (nested objects recursively; arrays and scalars as a whole). If both sides changed the same key, or one side changed a key the other deleted, the request is rejected with status `409`; the error starts with `Merge conflict` and lists the conflicting files. Files that are not strict JSON on ours or theirs (comments are allowed in the common base), or that one side added or deleted, are merged line by line, with the same `409` on conflict.
 
 #### Examples
 

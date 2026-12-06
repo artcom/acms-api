@@ -143,6 +143,23 @@ describe("PUT routes", () => {
     expect(result.data).toEqual({ foo: "baz" })
   })
 
+  test("delete of a file changed on the branch since the parent commit gives 409", async () => {
+    const changed = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+    expect(changed.status).toBe(200)
+    const masterBefore = originRev("master")
+
+    const response = await fetch(`${baseUrl}/${masterCommitHash}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file: "rootFile" }),
+    })
+
+    expect(response.status).toBe(409)
+    const { error } = await response.json()
+    expect(error).toMatch(/^Merge conflict\n\nrootFile\.json/)
+    expect(originRev("master")).toBe(masterBefore)
+  })
+
   test("missing files and fileContent still gives 500", async () => {
     const response = await put("/master", { author: "test" })
 

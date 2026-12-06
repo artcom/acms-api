@@ -7,11 +7,13 @@ const { isDeepStrictEqual } = require("util")
 
 const Cache = require("./cache")
 const Lock = require("./lock")
+const mergeJson = require("./mergeJson")
 
 const NEEDS_FETCH_TIMEOUT = 1000
 const QUERY_RETRY_DELAY = 10000
 const WHOLE_TREE_BRANCH_ERROR =
   "Outdated client: whole-tree writes need a commit hash as parent. Reload the ACMS UI."
+const JSON_CONFLICT_REASON = "conflicting changes to the same keys"
 const CONFLICT_REGEXP = /(?:[^\r\n]*\n)?<<<<<<< ours[\s\S]*?>>>>>>> theirs(?:\n[^\r\n]*)?/g
 
 module.exports = class Repo {
@@ -386,9 +388,22 @@ async function commitAndMerge(repo, parentCommit, branchCommit, treeOid, author,
     return commit.sha()
   } else {
     const index = await Git.Merge.commits(repo, branchCommit, commit)
-    if (index.hasConflicts()) {
-      const conflictReport = await createConflictReport(repo, index)
-      throw new Error(`Merge conflict\n\n${conflictReport}`)
+    const { unresolvedPaths, gitConflictPaths } = await mergeJsonFiles(
+      repo,
+      branchCommit,
+      commit,
+      index
+    )
+    if (unresolvedPaths.length > 0) {
+      const conflictReport = await createConflictReport(
+        repo,
+        index,
+        unresolvedPaths,
+        gitConflictPaths
+      )
+      const error = new Error(`Merge conflict\n\n${conflictReport}`)
+      error.httpCode = 409
+      throw error
     } else {
       const mergeSignature = createSignature(author)
       const mergeTreeOid = await index.writeTreeTo(repo)
@@ -430,15 +445,125 @@ async function isAncestor(repo, ancestorCommit, commit) {
   return ancestorCommit.id().equal(baseCommitOid)
 }
 
-async function createConflictReport(repo, index) {
-  await Git.Checkout.index(repo, index)
+// Merges every JSON file both sides changed per key in the in-memory merge index and stages the
+// results, replacing git's line merge even where it was clean, since that can duplicate keys or
+// mix array elements. Returns the paths that stay conflicted (unresolvedPaths) and the ones still conflicted in git (gitConflictPaths): git conflicts that are not JSON, miss
+// a side or are not strict JSON on every side, and JSON files with conflicting keys.
+async function mergeJsonFiles(repo, oursCommit, theirsCommit, index) {
+  const baseCommit = await repo.getCommit(
+    await Git.Merge.base(repo, oursCommit.id(), theirsCommit.id())
+  )
+  const [baseTree, oursTree, theirsTree] = await Promise.all(
+    [baseCommit, oursCommit, theirsCommit].map((commit) => commit.getTree())
+  )
+  const oursPaths = await getChangedPaths(repo, baseTree, oursTree)
+  const theirsPaths = await getChangedPaths(repo, baseTree, theirsTree)
+  const jsonPaths = [...oursPaths].filter((path) => path.endsWith(".json") && theirsPaths.has(path))
 
-  return index
-    .entries()
-    .filter((entry) => Git.Index.entryIsConflict(entry))
-    .map((entry) => entry.path)
-    .filter((path, indexOfPath, self) => self.indexOf(path) === indexOfPath) // unique
+  // conflicted paths stay in the index; collected once instead of scanning the index per file
+  const gitConflictPaths = getConflictPaths(index)
+  const unresolvedPaths = []
+  for (const path of jsonPaths) {
+    const [base, ours, theirs] = await Promise.all(
+      [baseTree, oursTree, theirsTree].map((tree) => getBlobEntry(tree, path))
+    )
+    if (!base || !ours || !theirs) {
+      continue
+    }
+
+    let result
+    try {
+      const [baseJson, oursJson, theirsJson] = await Promise.all(
+        [base, ours, theirs].map((entry, i) => readJsonBlob(repo, entry, i === 0))
+      )
+      result = mergeJson(baseJson, oursJson, theirsJson)
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        continue
+      }
+      throw error
+    }
+    if (!result.ok) {
+      unresolvedPaths.push(path)
+      continue
+    }
+
+    // same output as fse.outputJson with 2 spaces
+    const content = Buffer.from(`${JSON.stringify(result.value, null, 2)}\n`)
+    const blobOid = await Git.Blob.createFromBuffer(repo, content, content.length)
+
+    if (gitConflictPaths.has(path)) {
+      index.conflictRemove(path)
+      gitConflictPaths.delete(path)
+    }
+    const entry = new Git.IndexEntry()
+    entry.path = path
+    entry.mode = ours.filemode()
+    entry.id = blobOid
+    entry.flags = 0
+    entry.flagsExtended = 0
+    await index.add(entry)
+  }
+
+  return {
+    unresolvedPaths: [
+      ...gitConflictPaths,
+      ...unresolvedPaths.filter((path) => !gitConflictPaths.has(path)),
+    ],
+    gitConflictPaths,
+  }
+}
+
+async function getChangedPaths(repo, oldTree, newTree) {
+  const diff = await Git.Diff.treeToTree(repo, oldTree, newTree)
+  const paths = new Set()
+  for (let i = 0; i < diff.numDeltas(); i++) {
+    const delta = diff.getDelta(i)
+    paths.add(delta.oldFile().path())
+    paths.add(delta.newFile().path())
+  }
+  return paths
+}
+
+// Returns the blob entry at path in tree, or null if there is none.
+async function getBlobEntry(tree, path) {
+  const entry = await tree.getEntry(path).catch(() => null)
+  return entry && entry.isBlob() ? entry : null
+}
+
+// The base is only read, never written back, so it may be JSON5; ours and theirs must be strict
+// JSON so that no comments are lost by rewriting the merged file.
+async function readJsonBlob(repo, entry, lenient) {
+  const blob = await Git.Blob.lookup(repo, entry.id())
+  const content = blob.content().toString("utf-8")
+  return lenient ? JSON5.parse(content) : JSON.parse(content)
+}
+
+function getConflictPaths(index) {
+  return new Set(
+    index
+      .entries()
+      .filter((entry) => Git.Index.entryIsConflict(entry))
+      .map((entry) => entry.path)
+  )
+}
+
+// Lists the conflicts of paths, checking out only the git-conflicted ones so resolved files are not
+// rewritten. Paths that git merged cleanly but the JSON merge rejected have no markers to list.
+async function createConflictReport(repo, index, paths, gitConflictPaths) {
+  const conflictPaths = paths.filter((path) => gitConflictPaths.has(path))
+  if (conflictPaths.length > 0) {
+    await Git.Checkout.index(repo, index, {
+      paths: conflictPaths,
+      checkoutStrategy: Git.Checkout.STRATEGY.SAFE | Git.Checkout.STRATEGY.DISABLE_PATHSPEC_MATCH,
+    })
+  }
+
+  return paths
     .map((path) => {
+      if (!conflictPaths.includes(path)) {
+        return `${path}\n\n${JSON_CONFLICT_REASON}`
+      }
       const content = fse.readFileSync(`${repo.workdir()}${path}`, "utf-8")
       const conflicts = [...content.matchAll(CONFLICT_REGEXP)].map(([conflict]) => conflict)
       return `${path}\n\n${conflicts.join("\n\n")}`
