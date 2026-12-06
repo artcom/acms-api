@@ -531,7 +531,10 @@ function getConflictPaths(index) {
 async function createConflictReport(repo, index, paths) {
   const conflictPaths = paths.filter((path) => hasConflict(index, path))
   if (conflictPaths.length > 0) {
-    await Git.Checkout.index(repo, index, { paths: conflictPaths })
+    await Git.Checkout.index(repo, index, {
+      paths: conflictPaths,
+      checkoutStrategy: Git.Checkout.STRATEGY.SAFE | Git.Checkout.STRATEGY.DISABLE_PATHSPEC_MATCH,
+    })
   }
 
   return paths
