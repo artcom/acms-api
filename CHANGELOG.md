@@ -6,11 +6,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Edits to different fields of the same JSON file no longer conflict, also on neighbouring lines. They are merged per key.
 - `PUT /:parentVersion/path` with `fileContent` now writes the file a read of that path returns. A node stored as `X/index.json` is updated in place instead of getting a shadowing `X.json`.
 - `PUT /:parentVersion/path` with `fileContent` no longer special-cases paths ending in `/index` (which wrote `<path>.json`). They resolve like any other path: existing `X/index.json`, else `X.json`, else a new file.
 
 ### Changed
 
+- A real merge conflict (same field changed on both sides) now answers `409` instead of `500` for `PUT` and `DELETE`; the message still starts with `Merge conflict`. Clients treating `500` as a conflict must handle `409`. Upgrade acms-ui to 2.23.1 (accepts `409`) first or together with this release; acms-ui 2.23.0 shows a generic error on a real conflict until the tab is reloaded.
 - `PUT /:parentVersion/path` with `fileContent` is rejected with status `409` and no commit when both `X.json` and `X/index.json` exist. Clients using `fileContent` must handle this status.
 - `PUT /:parentVersion/path` with `fileContent` to the root path (empty, `.` or `./`) is rejected with status `400` and no commit. Previously it wrote the root `index.json`.
 
