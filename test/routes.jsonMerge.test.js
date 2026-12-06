@@ -93,12 +93,12 @@ describe("PUT routes with concurrent edits of one JSON file", () => {
     expect((await response.json()).error).toMatch(/^Merge conflict/)
   })
 
-  test("an unknown commit hash still answers 500", async () => {
+  test("an unknown commit hash answers 404", async () => {
     const before = originRev("master")
 
     const response = await put(`/${"0".repeat(40)}`, { files: { file: BASE } })
 
-    expect(response.status).toBe(500)
+    expect(response.status).toBe(404)
     expect((await response.json()).error).toMatch(/^Branch or commit not found/)
     expect(originRev("master")).toBe(before)
   })

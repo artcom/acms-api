@@ -332,7 +332,9 @@ function delay(time) {
 
 async function getCommitForUpdateBranch(repo, reference) {
   return repo.getReferenceCommit(`refs/remotes/origin/${reference}`).catch(() => {
-    throw new Error("Invalid or missing update branch")
+    const error = new Error("Invalid or missing update branch")
+    error.httpCode = 400
+    throw error
   })
 }
 
@@ -345,7 +347,9 @@ async function resolveVersion(repo, version) {
     try {
       return { commit: await repo.getCommit(version), isBranch: false }
     } catch (commitError) {
-      throw new Error(`Branch or commit not found: '${version}'`)
+      const error = new Error(`Branch or commit not found: '${version}'`)
+      error.httpCode = 404
+      throw error
     }
   }
 }
