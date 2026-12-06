@@ -6,6 +6,7 @@ const routes = require("../src/routes")
 const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
 
 const UNKNOWN_HASH = "0".repeat(40)
+const ABBREVIATED_HASH = "abcdef0"
 const NOT_FOUND = (version) => `Branch or commit not found: '${version}'`
 const BAD_UPDATE_BRANCH = "Invalid or missing update branch"
 
@@ -77,7 +78,7 @@ describe("routes with unknown refs", () => {
     await closed
   })
 
-  describe.each([UNKNOWN_HASH, "doesnotexist"])("unknown version %s", (version) => {
+  describe.each([UNKNOWN_HASH, ABBREVIATED_HASH, "doesnotexist"])("unknown version %s", (version) => {
     test("GET answers 404 with the not found message", async () => {
       const response = await send("GET", `/${version}`)
 
@@ -152,7 +153,7 @@ describe("routes with unknown refs", () => {
       "%s with an unknown version answers 500 with the unchanged message",
       async (name) => {
         jest.spyOn(repo.repo, "getCommit").mockRejectedValue(lookupError())
-        const version = "doesnotexist"
+        const version = UNKNOWN_HASH
 
         const response =
           name === "GET" ? await send("GET", `/${version}`) : await writes[name](version)
@@ -187,7 +188,7 @@ describe("routes with unknown refs", () => {
   describe("DELETE with a path", () => {
     const deleteInDir = (version) => send("DELETE", `/${version}/dir`, { file: "nestedFile1" })
 
-    test.each([UNKNOWN_HASH, "doesnotexist"])("unknown version %s answers 404", async (version) => {
+    test.each([UNKNOWN_HASH, ABBREVIATED_HASH, "doesnotexist"])("unknown version %s answers 404", async (version) => {
       const before = originState()
 
       const response = await deleteInDir(version)

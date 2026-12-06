@@ -3,6 +3,7 @@ const Repo = require("../src/repo")
 const { copyAll, createGitFunctions, createTempDir } = require("./helpers")
 
 const UNKNOWN_HASH = "0".repeat(40)
+const ABBREVIATED_HASH = "abcdef0"
 const NOT_FOUND = (version) => `Branch or commit not found: '${version}'`
 const BAD_UPDATE_BRANCH = "Invalid or missing update branch"
 
@@ -40,7 +41,7 @@ describe("unknown refs", () => {
     deleteDirectory: (version, branch) => repo.deleteDirectory(version, branch, "", "test", "dir"),
   }
 
-  describe.each([UNKNOWN_HASH, "doesnotexist"])("unknown version %s", (version) => {
+  describe.each([UNKNOWN_HASH, ABBREVIATED_HASH, "doesnotexist"])("unknown version %s", (version) => {
     test("getData fails with 404 and the not found message", async () => {
       const error = await repo.getData(version, "", false).catch((e) => e)
       expect(error.httpCode).toBe(404)
@@ -90,7 +91,7 @@ describe("unknown refs", () => {
       "%s with an unknown version keeps the message but has no httpCode",
       async (name) => {
         jest.spyOn(repo.repo, "getCommit").mockRejectedValue(lookupError())
-        const version = "doesnotexist"
+        const version = UNKNOWN_HASH
 
         const error = await (name === "getData"
           ? repo.getData(version, "", false)

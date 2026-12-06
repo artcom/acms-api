@@ -340,28 +340,27 @@ async function getCommitForUpdateBranch(repo, reference) {
   })
 }
 
-// nodegit reports an unparsable OID (e.g. a branch name or abbreviated hash) without an errno.
-function isNotFoundOrUnparsable(error) {
-  return (
-    error.errno === Git.Error.CODE.ENOTFOUND ||
-    (error.errno === undefined && /unable to parse OID/.test(error.message))
-  )
-}
+const FULL_HASH = /^[0-9a-f]{40}$/i
 
 // Resolves version to a commit, a branch name wins over a commit hash.
+// nodegit's getCommit only accepts full hashes, so any other version is not found.
 async function resolveVersion(repo, version) {
   try {
     const commit = await repo.getReferenceCommit(`refs/remotes/origin/${version}`)
     return { commit, isBranch: true }
   } catch (error) {
+    const notFound = new Error(`Branch or commit not found: '${version}'`)
+    if (!FULL_HASH.test(version)) {
+      notFound.httpCode = 404
+      throw notFound
+    }
     try {
       return { commit: await repo.getCommit(version), isBranch: false }
     } catch (commitError) {
-      const error = new Error(`Branch or commit not found: '${version}'`)
-      if (isNotFoundOrUnparsable(commitError)) {
-        error.httpCode = 404
+      if (commitError.errno === Git.Error.CODE.ENOTFOUND) {
+        notFound.httpCode = 404
       }
-      throw error
+      throw notFound
     }
   }
 }
