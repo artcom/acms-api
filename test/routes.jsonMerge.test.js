@@ -41,7 +41,7 @@ describe("PUT routes with concurrent edits of one JSON file", () => {
     app.use(express.text({ type: "application/json" }))
     app.use("/", routes(repo, log))
     await new Promise((resolve) => {
-      server = app.listen(0, resolve)
+      server = app.listen(0, "127.0.0.1", resolve)
     })
     baseUrl = `http://127.0.0.1:${server.address().port}`
   })
