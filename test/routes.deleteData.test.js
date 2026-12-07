@@ -1,5 +1,6 @@
 const express = require("express")
 const fse = require("fs-extra")
+const nodePath = require("path")
 const { execFileSync } = require("child_process")
 const Repo = require("../src/repo")
 const routes = require("../src/routes")
@@ -44,6 +45,8 @@ describe("DELETE routes", () => {
     commit("dir/other.json", { foo: "bar" })
     commit("dir/sub/x.json", { foo: "bar" })
     commit("a/b/c.json", { foo: "bar" })
+    commit("{a,b}/f.json", { foo: "bar" })
+    commit("x[1].json", { foo: "bar" })
     fse.symlinkSync(outsideDir, `${helperRepoDir}/linkedDir`)
     fse.symlinkSync(".git", `${helperRepoDir}/dotLink`)
     fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
@@ -66,6 +69,7 @@ describe("DELETE routes", () => {
   })
 
   beforeEach(async () => {
+    fse.outputFileSync(`${outsideDir}/sub/secret.json`, '{ "outside": true }')
     originRepoDirCopy = createTempDir()
     await copyAll(originRepoDir, originRepoDirCopy)
 
@@ -96,6 +100,8 @@ describe("DELETE routes", () => {
     ["/master/insideLink", { file: "other" }, "dir/other.json"],
     ["/master", { directory: "a/" }, "a/b/c.json"],
     ["/master", { directory: "dir/./" }, "dir/other.json"],
+    ["/master", { directory: "{a,b}" }, "{a,b}/f.json"],
+    ["/master", { file: "x[1]" }, "x[1].json"],
   ])("delete %s with %j deletes and commits", async (url, body, removed) => {
     const response = await del(url, body)
 
@@ -176,5 +182,41 @@ describe("DELETE routes", () => {
     const next = await del("/master", { file: "rootFile" })
     expect(next.status).toBe(200)
     expect(lsTree(next.headers.get("Git-Commit-Hash"))).not.toContain("rootFile.json")
+  })
+
+  test.each([
+    ["/master", { directory: "{.git,zz}" }],
+    ["/master", { directory: "{..,zz}/<sibling>/x.json" }],
+    ["/master", { file: "{..,zz}/<sibling>/x" }],
+    ["/master", { directory: "linked{Dir,zz}/sub/secret.json" }],
+    ["/master", { directory: "*" }],
+    ["/master/dir", { file: "*" }],
+    ["/master", { directory: "linkedDir*/" }],
+    ["/master", { directory: "[d]ir" }],
+  ])("delete %s with %j takes the name literally and is a no-op", async (url, body) => {
+    // a sibling of the working directory, as both are created in the same temp directory
+    const siblingDir = createTempDir()
+    const sibling = nodePath.basename(siblingDir)
+    fse.writeFileSync(`${siblingDir}/x.json`, '{ "sibling": true }')
+    const withSibling = (value) => value && value.replace("<sibling>", sibling)
+    const before = originRev()
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+    const response = await del(url, {
+      file: withSibling(body.file),
+      directory: withSibling(body.directory),
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Git-Commit-Hash")).toBe(before)
+    expect(originRev()).toBe(before)
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+    expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+    expect(fse.readFileSync(`${siblingDir}/x.json`, "utf-8")).toBe('{ "sibling": true }')
+    expect(fse.readFileSync(`${outsideDir}/sub/secret.json`, "utf-8")).toBe('{ "outside": true }')
+    expect(fse.existsSync(`${repo.path}/rootFile.json`)).toBe(true)
+    expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
+    expect(fse.lstatSync(`${repo.path}/linkedDir`).isSymbolicLink()).toBe(true)
+    expect(fse.lstatSync(`${repo.path}/insideLink`).isSymbolicLink()).toBe(true)
   })
 })

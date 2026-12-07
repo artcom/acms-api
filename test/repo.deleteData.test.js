@@ -33,6 +33,8 @@ describe("Delete Data", () => {
     commit("dir/sub/x.json", { foo: "bar" })
     commit("a/b/c.json", { foo: "bar" })
     commit("a/keep.json", { foo: "bar" })
+    commit("{a,b}/f.json", { foo: "bar" })
+    commit("x[1].json", { foo: "bar" })
     git("push", "origin", "master")
   })
 
@@ -101,6 +103,22 @@ describe("Delete Data", () => {
       expect(gitLsTree(newCommitHash)).toContain("rootFile.json")
     }
   )
+
+  test("delete directory whose name contains glob characters literally", async () => {
+    const newCommitHash = await repo.deleteDirectory("master", "master", "", "test", "{a,b}")
+
+    expect(originRev()).toBe(newCommitHash)
+    expect(gitLsTree(newCommitHash)).not.toContain("{a,b}/f.json")
+    expect(gitLsTree(newCommitHash)).toContain("a/keep.json")
+  })
+
+  test("delete file whose name contains glob characters literally", async () => {
+    const newCommitHash = await repo.deleteFile("master", "master", "", "test", "x[1]")
+
+    expect(originRev()).toBe(newCommitHash)
+    expect(gitLsTree(newCommitHash)).not.toContain("x[1].json")
+    expect(gitLsTree(newCommitHash)).toContain("rootFile.json")
+  })
 
   test("delete file through a dot segment that stays inside the tree", async () => {
     const newCommitHash = await repo.deleteFile("master", "master", "dir", "test", "../rootFile")
@@ -191,6 +209,10 @@ describe("Delete Data with confined paths", () => {
 
     repo = new Repo(originRepoDirCopy, createTempDir())
     await repo.init()
+
+    fse.writeFileSync(`${outsideDir}/secret.json`, '{ "outside": true }')
+    fse.outputFileSync(`${outsideTargetDir}/sub/secret.json`, '{ "outside": true }')
+    fse.writeFileSync(`${outsideTargetDir}/notes.txt`, "outside notes")
 
     // a sibling of the working directory, as both are created in the same temp directory
     siblingDir = createTempDir()
@@ -369,4 +391,34 @@ describe("Delete Data with confined paths", () => {
       () => expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
     )
   })
+
+  test.each([
+    ["directory", "", "{.git,zz}"],
+    ["directory", "", "{..,zz}/<sibling>/x.json"],
+    ["file", "", "{..,zz}/<sibling>/x"],
+    ["directory", "", "linked{Dir,zz}/sub/secret.json"],
+    ["directory", "", "*"],
+    ["file", "dir", "*"],
+    ["directory", "", "linkedDir*/"],
+    ["directory", "", "[d]ir"],
+  ])(
+    "%s with glob characters is literal and a no-op: path '%s', name '%s'",
+    async (method, path, name) => {
+      const masterBefore = originRev()
+      const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+      expect(await del(method, path, withSibling(name))).toBe(masterBefore)
+
+      expect(originRev()).toBe(masterBefore)
+      expect(localRev()).toBe(masterBefore)
+      expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+      expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+      expectOutsideUntouched()
+      expect(fse.existsSync(`${repo.path}/rootFile.json`)).toBe(true)
+      expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
+      expect(fse.existsSync(`${repo.path}/dir/second.json`)).toBe(true)
+      expect(fse.lstatSync(`${repo.path}/linkedDir`).isSymbolicLink()).toBe(true)
+      expect(fse.lstatSync(`${repo.path}/insideLink`).isSymbolicLink()).toBe(true)
+    }
+  )
 })
