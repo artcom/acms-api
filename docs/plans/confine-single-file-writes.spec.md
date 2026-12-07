@@ -9,6 +9,7 @@
 - `PUT` to a path with a dot segment (`.git/foo`, `dir/.hidden`) → `400`, no commit, nothing written under `.git`.
 - `PUT` to a path through a symlinked directory that points outside, or into a dot entry (`linkedDir/new`, `dotLink/refs`) → `400`, no commit, the outside directory is untouched.
 - `PUT` to a path whose target file is a symlink (`link` with `link.json` → outside file, also dangling) → `400`, no commit, the link target keeps its bytes.
+- `PUT` to a path that is itself a symlink, also one pointing inside the tree (`insideLink` → `dir`) → `400`, no commit, same as `replaceDirectory`. This is a change from 4.1.0 and goes into the README and CHANGELOG.
 - `PUT` through a symlinked directory that resolves inside the tree (`insideLink/new`) → still `200`, same as `replaceDirectory`.
 - `PUT` to valid paths (existing `X.json`, existing `X/index.json`, new `X.json`, `dir` with child files → `dir/index.json`, nested new paths) → unchanged result, status and commit.
 - The rejection message is `Invalid path: '<path>'`, the one `replaceDirectory` gives.
@@ -16,7 +17,7 @@
 
 ### Failed when
 - A `fileContent` write creates or changes any file outside the working tree, in `.git`, or through a symlink.
-- A valid path that worked in 4.1.0 now answers `400`.
+- A path that worked in 4.1.0 now answers `400`, other than the ones the spec rejects on purpose: outside the tree, dot entries, and symlinks as the target or its file.
 - A rejected request leaves a commit, a pushed branch update or a `Git-Commit-Hash` header.
 - A rejected request leaves the lock held, so the next request hangs.
 
