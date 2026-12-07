@@ -714,6 +714,13 @@ describe("replace Data with symlinks in target", () => {
     }
   )
 
+  test("reject file write to a path that is itself a symlink resolving inside", async () => {
+    await expectFileWriteRejected("insideLink", () => {
+      expect(fse.existsSync(`${repo.path}/dir/index.json`)).toBe(false)
+      expect(fse.existsSync(`${repo.path}/insideLink.json`)).toBe(false)
+    })
+  })
+
   test("reject file write to a dangling symlink and create no file at its target", async () => {
     await expectFileWriteRejected("dir/dangling", () => {
       expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
@@ -1010,6 +1017,12 @@ describe("replace file with node layouts", () => {
       })
     }
   )
+
+  test("reject path x/ with a trailing separator with 400 and create no commit", async () => {
+    await expectRejectedWithoutCommit("x/", () => {
+      expect(fse.existsSync(`${repo.path}/x/.json`)).toBe(false)
+    })
+  })
 
   test.each([".git/foo", ".git/refs/heads/evil", ".hidden", "dir/.hidden"])(
     "reject path %s with a dot segment with 400 and create no commit",

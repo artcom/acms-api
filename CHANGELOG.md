@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Changed
 
 - `PUT /:parentVersion/path` with `files` to a rejected target path (`Invalid path: '<path>'`) now answers `400` instead of `500`. Rejected file keys (`Invalid file path`) still answer `500`.
+- `PUT /:parentVersion/path` with `fileContent` to a path that is itself a symlink is rejected with status `400` and no commit, even when the symlink points inside the tree. 4.1.0 wrote through it.
 
 ## 4.1.0 - 2026-12-07
 

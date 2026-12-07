@@ -214,6 +214,10 @@ function resolveFileTarget(workdir, path) {
   confineToWorkdir(workdir, path)
 
   const target = selectFileTarget(workdir, path)
+  // a trailing separator would make the target a dot file like x/.json
+  if (!isConfinedRelativePath(nodePath.relative(workdir, target))) {
+    throw invalidPathError(path)
+  }
   // refuse writing through a symlinked file, also a dangling one existsSync does not see
   const targetStat = lstatOrNull(target)
   if (targetStat && targetStat.isSymbolicLink()) {
