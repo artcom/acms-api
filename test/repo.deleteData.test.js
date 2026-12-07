@@ -104,6 +104,25 @@ describe("Delete Data", () => {
     }
   )
 
+  test.each([
+    ["file", "", "/rootFile", "rootFile.json"],
+    ["file", "/dir", "nestedFile1", "dir/nestedFile1.json"],
+    ["file", "", "//dir/sub/x", "dir/sub/x.json"],
+    ["directory", "", "/a/b", "a/b/c.json"],
+  ])(
+    "delete %s with a leading separator deletes inside the tree: path '%s', name '%s'",
+    async (method, path, name, removed) => {
+      const newCommitHash =
+        method === "file"
+          ? await repo.deleteFile("master", "master", path, "test", name)
+          : await repo.deleteDirectory("master", "master", path, "test", name)
+
+      expect(originRev()).toBe(newCommitHash)
+      expect(gitLsTree(newCommitHash)).not.toContain(removed)
+      expect(gitLsTree(newCommitHash)).toContain("a/keep.json")
+    }
+  )
+
   test("delete directory whose name contains glob characters literally", async () => {
     const newCommitHash = await repo.deleteDirectory("master", "master", "", "test", "{a,b}")
 

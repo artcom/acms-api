@@ -102,6 +102,10 @@ describe("DELETE routes", () => {
     ["/master", { directory: "dir/./" }, "dir/other.json"],
     ["/master", { directory: "{a,b}" }, "{a,b}/f.json"],
     ["/master", { file: "x[1]" }, "x[1].json"],
+    ["/master", { file: "/dir/other" }, "dir/other.json"],
+    ["/master", { directory: "/a/b" }, "a/b/c.json"],
+    ["/master//dir", { file: "nestedFile1" }, "dir/nestedFile1.json"],
+    ["/master//dir", { directory: "sub" }, "dir/sub/x.json"],
   ])("delete %s with %j deletes and commits", async (url, body, removed) => {
     const response = await del(url, body)
 
