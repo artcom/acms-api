@@ -1,6 +1,5 @@
 const express = require("express")
 const fse = require("fs-extra")
-const nodePath = require("path")
 const { execFileSync } = require("child_process")
 const Repo = require("../src/repo")
 const routes = require("../src/routes")
