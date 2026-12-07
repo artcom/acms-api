@@ -232,20 +232,28 @@ function resolveFileTarget(workdir, path) {
 function resolveDeleteTarget(workdir, path, name, suffix) {
   // a template literal keeps coercing a non-string name as before
   const requested = path === "" || path === "." ? `${name}` : `${path}/${name}`
-  if (nodePath.relative(workdir, nodePath.join(workdir, requested)) === "") {
+  if (
+    requested.includes("\0") ||
+    nodePath.relative(workdir, nodePath.join(workdir, requested)) === ""
+  ) {
     throw invalidPathError(requested)
   }
 
   confineToWorkdir(workdir, requested)
 
-  const target = nodePath.join(workdir, `${requested}${suffix}`)
+  // resolve strips trailing separators, which would make lstat and rimraf follow a symlink
+  const target = nodePath.resolve(workdir, `${requested}${suffix}`)
   // a trailing separator would make the target a dot file like x/.json
   if (!isConfinedRelativePath(nodePath.relative(workdir, target))) {
     throw invalidPathError(requested)
   }
-  // refuse deleting a symlinked file, also a dangling one
+  // refuse deleting a symlink, also a dangling one
   const targetStat = lstatOrNull(target)
   if (targetStat && targetStat.isSymbolicLink()) {
+    throw invalidPathError(requested)
+  }
+  // never delete the working tree itself
+  if (targetStat && fse.realpathSync(target) === fse.realpathSync(workdir)) {
     throw invalidPathError(requested)
   }
 
