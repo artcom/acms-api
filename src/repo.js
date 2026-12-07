@@ -136,13 +136,14 @@ module.exports = class Repo {
 
   async deleteFile(parentVersion, updateBranch, path, author, file) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, file, ".json"))
+      // glob off: rimraf would expand the confined name past every check
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, file, ".json"), { glob: false })
     )
   }
 
   async deleteDirectory(parentVersion, updateBranch, path, author, directory) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, directory, ""))
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, directory, ""), { glob: false })
     )
   }
 
