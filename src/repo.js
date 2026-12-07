@@ -136,13 +136,14 @@ module.exports = class Repo {
 
   async deleteFile(parentVersion, updateBranch, path, author, file) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(`${this.repo.workdir()}${path}/${file}.json`)
+      // glob off: rimraf would expand the confined name past every check
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, file, ".json"), { glob: false })
     )
   }
 
   async deleteDirectory(parentVersion, updateBranch, path, author, directory) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(`${this.repo.workdir()}${path}/${directory}`)
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, directory, ""), { glob: false })
     )
   }
 
@@ -222,6 +223,41 @@ function resolveFileTarget(workdir, path) {
   const targetStat = lstatOrNull(target)
   if (targetStat && targetStat.isSymbolicLink()) {
     throw invalidPathError(path)
+  }
+
+  return target
+}
+
+// Returns the file or directory a delete of name in path removes, name plus suffix.
+// Throws 400 like confineToWorkdir for a target it rejects, for the root and for a symlinked target.
+function resolveDeleteTarget(workdir, path, name, suffix) {
+  // a template literal keeps coercing a non-string name as before
+  const requested = path === "" || path === "." ? `${name}` : `${path}/${name}`
+  if (
+    requested.includes("\0") ||
+    nodePath.relative(workdir, nodePath.join(workdir, requested)) === ""
+  ) {
+    throw invalidPathError(requested)
+  }
+
+  confineToWorkdir(workdir, requested)
+
+  // join keeps an absolute name below workdir like the checks above, resolve alone would make it
+  // a new root; resolve then strips trailing separators, which would make lstat and rimraf follow
+  // a symlink
+  const target = nodePath.resolve(nodePath.join(workdir, `${requested}${suffix}`))
+  // a trailing separator would make the target a dot file like x/.json
+  if (!isConfinedRelativePath(nodePath.relative(workdir, target))) {
+    throw invalidPathError(requested)
+  }
+  // refuse deleting a symlink, also a dangling one
+  const targetStat = lstatOrNull(target)
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw invalidPathError(requested)
+  }
+  // never delete the working tree itself
+  if (targetStat && fse.realpathSync(target) === fse.realpathSync(workdir)) {
+    throw invalidPathError(requested)
   }
 
   return target

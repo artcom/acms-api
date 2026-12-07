@@ -29,16 +29,28 @@ describe("PUT routes", () => {
       body: JSON.stringify(body),
     })
 
+  const del = (path, body) =>
+    fetch(`${baseUrl}${path}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+
   // sends path as is, unlike fetch, which removes dot segments before sending
-  const rawPut = (path, body) =>
+  const rawRequest = (method, path, body) =>
     new Promise((resolve, reject) => {
+      const data = JSON.stringify(body)
       const request = http.request(
         {
           host: "127.0.0.1",
           port: server.address().port,
           path,
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          method,
+          // a DELETE body is only sent with an explicit length
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(data),
+          },
         },
         (response) => {
           let text = ""
@@ -54,8 +66,10 @@ describe("PUT routes", () => {
         }
       )
       request.on("error", reject)
-      request.end(JSON.stringify(body))
+      request.end(data)
     })
+  const rawPut = (path, body) => rawRequest("PUT", path, body)
+  const rawDelete = (path, body) => rawRequest("DELETE", path, body)
 
   beforeAll(() => {
     originRepoDir = createTempDir()
@@ -251,5 +265,52 @@ describe("PUT routes", () => {
     // the lock was released, so later requests still work
     const next = await put("/master/rootFile", { fileContent: { foo: "baz" } })
     expect(next.status).toBe(200)
+  })
+
+  test.each([
+    ["/master/..%2F<sibling>", { file: "x" }, "../<sibling>/x", del],
+    ["/master/%2e%2e%2F<sibling>", { file: "x" }, "../<sibling>/x", del],
+    ["/master/a/../../<sibling>", { file: "x" }, "../<sibling>/x", rawDelete],
+    ["/master/..%2F<sibling>", { directory: "x" }, "../<sibling>/x", del],
+    ["/master/dir", { file: ["../../<sibling>/x"] }, "dir/../../<sibling>/x", del],
+    ["/master", { directory: ".git" }, ".git", del],
+    ["/master", { directory: ".git/refs" }, ".git/refs", del],
+    ["/master/.git", { directory: "refs" }, ".git/refs", del],
+    ["/master/dir", { file: ".hidden" }, "dir/.hidden", del],
+    ["/master/dir", { directory: ".hidden" }, "dir/.hidden", del],
+    ["/master", { directory: "." }, ".", del],
+    ["/master", { directory: "dir/.." }, "dir/..", del],
+  ])("delete %s with %j gives 400 and creates no commit", async (url, body, path, send) => {
+    // a sibling of the working directory, as both are created in the same temp directory
+    const siblingDir = createTempDir()
+    const sibling = nodePath.basename(siblingDir)
+    fse.writeFileSync(`${siblingDir}/x.json`, '{ "sibling": true }')
+    const refs = ["master", "branch", "pair"]
+    const before = refs.map(originRev)
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+    const withSibling = (value) =>
+      Array.isArray(value)
+        ? value.map(withSibling)
+        : typeof value === "string"
+        ? value.replace("<sibling>", sibling)
+        : value
+
+    const response = await send(withSibling(url), {
+      file: withSibling(body.file),
+      directory: withSibling(body.directory),
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: `Invalid path: '${withSibling(path)}'` })
+    expect(response.headers.get("Git-Commit-Hash")).toBeNull()
+    expect(refs.map(originRev)).toEqual(before)
+    expect(fse.readFileSync(`${siblingDir}/x.json`, "utf-8")).toBe('{ "sibling": true }')
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+    expect(fse.existsSync(`${repo.path}/rootFile.json`)).toBe(true)
+
+    // the lock was released, so later requests still work
+    const next = await del("/master", { file: "rootFile" })
+    expect(next.status).toBe(200)
+    expect(originRev("master")).toBe(next.headers.get("Git-Commit-Hash"))
   })
 })
