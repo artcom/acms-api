@@ -49,7 +49,18 @@ describe("DELETE routes", () => {
     fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
     fse.symlinkSync("other.json", `${helperRepoDir}/dir/insideFileLink.json`)
     fse.symlinkSync(`${outsideDir}/missing.json`, `${helperRepoDir}/dir/dangling.json`)
-    git("add", "linkedDir", "dotLink", "insideLink", "dir/insideFileLink.json", "dir/dangling.json")
+    fse.symlinkSync("..", `${helperRepoDir}/dir/up`)
+    fse.symlinkSync(`${outsideDir}/missingDir`, `${helperRepoDir}/dangling`)
+    git(
+      "add",
+      "linkedDir",
+      "dotLink",
+      "insideLink",
+      "dir/insideFileLink.json",
+      "dir/dangling.json",
+      "dir/up",
+      "dangling"
+    )
     git("commit", "--message", "Add symlinks")
     git("push", "origin", "master")
   })
@@ -83,6 +94,8 @@ describe("DELETE routes", () => {
     ["/master/dir", { file: "sub/x" }, "dir/sub/x.json"],
     ["/master", { directory: "a/b" }, "a/b/c.json"],
     ["/master/insideLink", { file: "other" }, "dir/other.json"],
+    ["/master", { directory: "a/" }, "a/b/c.json"],
+    ["/master", { directory: "dir/./" }, "dir/other.json"],
   ])("delete %s with %j deletes and commits", async (url, body, removed) => {
     const response = await del(url, body)
 
@@ -130,6 +143,35 @@ describe("DELETE routes", () => {
     expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
     expect(fse.readFileSync(`${outsideDir}/sub/secret.json`, "utf-8")).toBe('{ "outside": true }')
     expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+
+    const next = await del("/master", { file: "rootFile" })
+    expect(next.status).toBe(200)
+    expect(lsTree(next.headers.get("Git-Commit-Hash"))).not.toContain("rootFile.json")
+  })
+
+  test.each([
+    ["/master", { directory: "insideLink/" }, "insideLink/", "insideLink"],
+    ["/master", { directory: "insideLink//" }, "insideLink//", "insideLink"],
+    ["/master", { directory: "dir/up/" }, "dir/up/", "dir/up"],
+    ["/master/dir", { directory: "up/" }, "dir/up/", "dir/up"],
+    ["/master", { directory: "dangling/" }, "dangling/", "dangling"],
+    ["/master/dir", { file: "a\0b" }, "dir/a\0b", "insideLink"],
+    ["/master", { directory: "a\0b" }, "a\0b", "insideLink"],
+  ])("delete %s with %j gives 400 and keeps the link", async (url, body, path, link) => {
+    const before = originRev()
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+    const response = await del(url, body)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: `Invalid path: '${path}'` })
+    expect(response.headers.get("Git-Commit-Hash")).toBeNull()
+    expect(originRev()).toBe(before)
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+    expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+    expect(fse.existsSync(`${repo.path}/rootFile.json`)).toBe(true)
+    expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
+    expect(fse.lstatSync(`${repo.path}/${link}`).isSymbolicLink()).toBe(true)
 
     const next = await del("/master", { file: "rootFile" })
     expect(next.status).toBe(200)

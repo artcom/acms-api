@@ -90,6 +90,18 @@ describe("Delete Data", () => {
     expect(gitLsTree(newCommitHash)).toContain("a/keep.json")
   })
 
+  test.each(["a/", "a//", "a/./"])(
+    "delete directory with trailing separator '%s' deletes the real directory",
+    async (directory) => {
+      const newCommitHash = await repo.deleteDirectory("master", "master", "", "test", directory)
+
+      expect(originRev()).toBe(newCommitHash)
+      expect(gitLsTree(newCommitHash)).not.toContain("a/b/c.json")
+      expect(gitLsTree(newCommitHash)).not.toContain("a/keep.json")
+      expect(gitLsTree(newCommitHash)).toContain("rootFile.json")
+    }
+  )
+
   test("delete file through a dot segment that stays inside the tree", async () => {
     const newCommitHash = await repo.deleteFile("master", "master", "dir", "test", "../rootFile")
 
@@ -156,11 +168,15 @@ describe("Delete Data with confined paths", () => {
     fse.symlinkSync(outsideTargetDir, `${helperRepoDir}/linkedDir`)
     fse.symlinkSync(".git", `${helperRepoDir}/dotLink`)
     fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
+    fse.symlinkSync("..", `${helperRepoDir}/dir/up`)
+    fse.symlinkSync(`${outsideDir}/missingDir`, `${helperRepoDir}/dangling`)
     git(
       "add",
       "dir/linked.json",
       "dir/dangling.json",
       "dir/insideFileLink.json",
+      "dir/up",
+      "dangling",
       "linkedDir",
       "dotLink",
       "insideLink"
@@ -318,4 +334,39 @@ describe("Delete Data with confined paths", () => {
       )
     }
   )
+
+  test.each([
+    ["", "insideLink/", "insideLink/", "insideLink"],
+    ["", "insideLink//", "insideLink//", "insideLink"],
+    ["", "dir/up/", "dir/up/", "dir/up"],
+    [".", "dir/up/", "dir/up/", "dir/up"],
+    ["dir", "up/", "dir/up/", "dir/up"],
+    ["", "dangling/", "dangling/", "dangling"],
+  ])(
+    "reject directory through a symlink with trailing separator: path '%s', directory '%s'",
+    async (path, directory, requested, link) => {
+      await expectDeleteRejected(
+        () => deleteDirectory(path, directory),
+        requested,
+        () => {
+          expect(fse.lstatSync(`${repo.path}/${link}`).isSymbolicLink()).toBe(true)
+          expect(fse.existsSync(`${repo.path}/rootFile.json`)).toBe(true)
+          expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
+          expect(fse.existsSync(`${outsideDir}/missingDir`)).toBe(false)
+        }
+      )
+    }
+  )
+
+  test.each([
+    ["file", "dir", "a\0b", "dir/a\0b"],
+    ["directory", "", "a\0b", "a\0b"],
+    ["directory", "dir", "\0", "dir/\0"],
+  ])("reject %s with a NUL byte: path '%s'", async (method, path, name, requested) => {
+    await expectDeleteRejected(
+      () => del(method, path, name),
+      requested,
+      () => expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
+    )
+  })
 })
