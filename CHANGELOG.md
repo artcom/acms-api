@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- `PUT /:parentVersion/path` with `fileContent` can no longer write outside the working tree, into a dot entry like `.git`, or through a symlink. A path with `..` (also URL-encoded), a dot segment, a symlinked directory that points outside the tree or into a dot entry, or a symlinked target file is rejected with status `400` and `Invalid path: '<path>'`; no commit is created. A symlinked directory that resolves inside the tree still works.
+
+### Changed
+
+- `PUT /:parentVersion/path` with `files` to a rejected target path (`Invalid path: '<path>'`) now answers `400` instead of `500`. Rejected file keys (`Invalid file path`) still answer `500`.
+
 ## 4.1.0 - 2026-12-07
 
 ### Fixed

@@ -1,4 +1,7 @@
 const express = require("express")
+const fse = require("fs-extra")
+const http = require("http")
+const nodePath = require("path")
 const { execFileSync } = require("child_process")
 const Repo = require("../src/repo")
 const routes = require("../src/routes")
@@ -24,6 +27,34 @@ describe("PUT routes", () => {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    })
+
+  // sends path as is, unlike fetch, which removes dot segments before sending
+  const rawPut = (path, body) =>
+    new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: server.address().port,
+          path,
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+        },
+        (response) => {
+          let text = ""
+          response.setEncoding("utf-8")
+          response.on("data", (chunk) => (text += chunk))
+          response.on("end", () =>
+            resolve({
+              status: response.statusCode,
+              headers: { get: (name) => response.headers[name.toLowerCase()] || null },
+              json: async () => JSON.parse(text),
+            })
+          )
+        }
+      )
+      request.on("error", reject)
+      request.end(JSON.stringify(body))
     })
 
   beforeAll(() => {
@@ -192,5 +223,33 @@ describe("PUT routes", () => {
       .split("\n")
     expect(files).toContain("dir/index.json")
     expect(files).not.toContain("dir.json")
+  })
+
+  test.each([
+    ["/master/..%2F<sibling>%2Fx", (sibling) => `../${sibling}/x`, put],
+    ["/master/%2e%2e%2F<sibling>%2Fx", (sibling) => `../${sibling}/x`, put],
+    ["/master/a/../../<sibling>/x", (sibling) => `../${sibling}/x`, rawPut],
+    ["/master/.git/foo", () => ".git/foo", put],
+    ["/master/dir/.hidden", () => "dir/.hidden", put],
+  ])("fileContent write to %s gives 400 and creates no commit", async (url, toPath, send) => {
+    // a sibling of the working directory, as both are created in the same temp directory
+    const siblingDir = createTempDir()
+    const sibling = nodePath.basename(siblingDir)
+    const refs = ["master", "branch", "pair"]
+    const before = refs.map(originRev)
+
+    const response = await send(url.replace("<sibling>", sibling), {
+      fileContent: { foo: "baz" },
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: `Invalid path: '${toPath(sibling)}'` })
+    expect(response.headers.get("Git-Commit-Hash")).toBeNull()
+    expect(refs.map(originRev)).toEqual(before)
+    expect(fse.existsSync(`${siblingDir}/x.json`)).toBe(false)
+
+    // the lock was released, so later requests still work
+    const next = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+    expect(next.status).toBe(200)
   })
 })

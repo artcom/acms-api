@@ -201,6 +201,7 @@ module.exports = class Repo {
 // Returns the file a single-file write of path goes to, the one a read returns:
 // X/index.json, else X.json, else a new file. Applies to every path, also one named index, so a
 // node called index is not shadowed by a flat index.json. Throws 400 for the root path and 409 if both exist.
+// Throws 400 like confineToWorkdir for a path it rejects and for a symlinked target file.
 function resolveFileTarget(workdir, path) {
   if (nodePath.relative(workdir, nodePath.join(workdir, path)) === "") {
     const error = new Error(
@@ -210,6 +211,19 @@ function resolveFileTarget(workdir, path) {
     throw error
   }
 
+  confineToWorkdir(workdir, path)
+
+  const target = selectFileTarget(workdir, path)
+  // refuse writing through a symlinked file, also a dangling one existsSync does not see
+  const targetStat = lstatOrNull(target)
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw invalidPathError(path)
+  }
+
+  return target
+}
+
+function selectFileTarget(workdir, path) {
   const flat = nodePath.join(workdir, `${path}.json`)
   const index = nodePath.join(workdir, path, "index.json")
   const hasFlat = fse.existsSync(flat)
@@ -237,13 +251,13 @@ function confineToWorkdir(workdir, path) {
   const targetDir = nodePath.join(workdir, path)
   const relative = nodePath.relative(workdir, targetDir)
   if (!isConfinedRelativePath(relative)) {
-    throw new Error(`Invalid path: '${path}'`)
+    throw invalidPathError(path)
   }
 
   // refuse a symlinked target outright, even one pointing inside, as the walk would follow it
   const targetStat = relative !== "" && lstatOrNull(targetDir)
   if (targetStat && targetStat.isSymbolicLink()) {
-    throw new Error(`Invalid path: '${path}'`)
+    throw invalidPathError(path)
   }
 
   // symlinked ancestors must resolve inside workdir and not into a dot entry,
@@ -258,13 +272,19 @@ function confineToWorkdir(workdir, path) {
   try {
     realExisting = fse.realpathSync(existing)
   } catch (error) {
-    throw new Error(`Invalid path: '${path}'`)
+    throw invalidPathError(path)
   }
   if (!isConfinedRelativePath(nodePath.relative(realWorkdir, realExisting))) {
-    throw new Error(`Invalid path: '${path}'`)
+    throw invalidPathError(path)
   }
 
   return targetDir
+}
+
+function invalidPathError(path) {
+  const error = new Error(`Invalid path: '${path}'`)
+  error.httpCode = 400
+  return error
 }
 
 // rejects escaping the workdir and dot entries like .git, which the sync walk must never empty

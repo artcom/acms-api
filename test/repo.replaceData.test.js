@@ -349,6 +349,7 @@ describe("replace Data with existing directory content", () => {
 
       expect(error).toBeInstanceOf(Error)
       expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(error.httpCode).toBeUndefined()
       expect(fse.existsSync(`${repo.path}/x.json`)).toBe(false)
       expect(fse.readFileSync(`${repo.path}/out.json`, "utf-8")).toBe('{ "out": 1 }')
       expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
@@ -371,6 +372,7 @@ describe("replace Data with existing directory content", () => {
 
     expect(error).toBeInstanceOf(Error)
     expect(error.message).toBe(`Invalid path: '${path}'`)
+    expect(error.httpCode).toBe(400)
     expect(fse.readFileSync(`${siblingDir}/sentinel.txt`, "utf-8")).toBe("outside")
     expect(fse.existsSync(`${siblingDir}/keep.json`)).toBe(false)
     expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
@@ -385,6 +387,7 @@ describe("replace Data with existing directory content", () => {
 
       expect(error).toBeInstanceOf(Error)
       expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(error.httpCode).toBe(400)
       expect(fse.existsSync(`${repo.path}/.git/HEAD`)).toBe(true)
       expect(fse.existsSync(`${repo.path}/.git/refs`)).toBe(true)
       expect(fse.readFileSync(`${repo.path}/dir/.dotdir/y.json`, "utf-8")).toBe('{ "y": 1 }')
@@ -402,6 +405,7 @@ describe("replace Data with existing directory content", () => {
 
       expect(error).toBeInstanceOf(Error)
       expect(error.message).toBe(`Invalid file path: '${file}'`)
+      expect(error.httpCode).toBeUndefined()
       expect(fse.existsSync(`${repo.path}/dir/.git`)).toBe(false)
       expect(fse.existsSync(`${repo.path}/dir/.hidden.json`)).toBe(false)
       expect(fse.existsSync(`${repo.path}/dir/.json`)).toBe(false)
@@ -425,6 +429,7 @@ describe("replace Data with existing directory content", () => {
 
     expect(error).toBeInstanceOf(Error)
     expect(error.message).toBe(`Invalid file path: '${offending}'`)
+    expect(error.httpCode).toBeUndefined()
     expect(fse.existsSync(`${repo.path}/dir/a.json`)).toBe(false)
     expect(fse.existsSync(`${repo.path}/dir/gone.json`)).toBe(true)
   })
@@ -551,10 +556,16 @@ describe("replace Data with symlinks in target", () => {
   let originRepoDir
   let outsideDir
   let outsideTargetDir
+  let originRepoDirCopy
   let parentHash
 
   const gitShow = (spec) =>
     execFileSync("git", ["show", spec], { cwd: repo.path, stdio: "pipe" }).toString()
+  const localRev = () =>
+    execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo.path }).toString().trim()
+  const originRev = () =>
+    execFileSync("git", ["rev-parse", "master"], { cwd: originRepoDirCopy }).toString().trim()
+  const put = (path) => repo.replaceFile("master", "master", path, "test", { n: 1 })
 
   beforeAll(async () => {
     originRepoDir = createTempDir()
@@ -575,14 +586,24 @@ describe("replace Data with symlinks in target", () => {
     fse.symlinkSync(outsideTargetDir, `${helperRepoDir}/linkedDir`)
     fse.symlinkSync(".git", `${helperRepoDir}/dotLink`)
     fse.symlinkSync("dir", `${helperRepoDir}/insideLink`)
-    git("add", "dir/linked.json", "dir/dangling.json", "linkedDir", "dotLink", "insideLink")
+    fse.mkdirSync(`${helperRepoDir}/dir/linkedIdx`)
+    fse.symlinkSync(`${outsideDir}/secret.json`, `${helperRepoDir}/dir/linkedIdx/index.json`)
+    git(
+      "add",
+      "dir/linked.json",
+      "dir/dangling.json",
+      "dir/linkedIdx/index.json",
+      "linkedDir",
+      "dotLink",
+      "insideLink"
+    )
     git("commit", "--message", "Add symlinks")
     parentHash = git("log", "-n", "1", "--pretty=format:%H")
     git("push", "origin", "master")
   })
 
   beforeEach(async () => {
-    const originRepoDirCopy = createTempDir()
+    originRepoDirCopy = createTempDir()
     await copyAll(originRepoDir, originRepoDirCopy)
 
     repo = new Repo(originRepoDirCopy, createTempDir())
@@ -611,6 +632,7 @@ describe("replace Data with symlinks in target", () => {
 
       expect(error).toBeInstanceOf(Error)
       expect(error.message).toBe(`Invalid path: '${path}'`)
+      expect(error.httpCode).toBe(400)
       expect(fse.readFileSync(`${outsideTargetDir}/sub/secret.json`, "utf-8")).toBe(
         '{ "outside": true }'
       )
@@ -628,6 +650,7 @@ describe("replace Data with symlinks in target", () => {
 
     expect(error).toBeInstanceOf(Error)
     expect(error.message).toBe("Invalid path: 'dotLink/refs'")
+    expect(error.httpCode).toBe(400)
     expect(refsBefore.length).toBeGreaterThan(0)
     expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
   })
@@ -638,6 +661,69 @@ describe("replace Data with symlinks in target", () => {
     })
 
     expect(JSON.parse(gitShow(`${hash}:dir/new/a.json`))).toEqual({ n: 1 })
+  })
+
+  // checks the files before the next write, whose checkout would remove untracked ones
+  const expectFileWriteRejected = async (path, expectNothingWritten) => {
+    const masterBefore = originRev()
+    const localBefore = localRev()
+
+    const error = await put(path).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.httpCode).toBe(400)
+    expect(error.message).toBe(`Invalid path: '${path}'`)
+    expect(originRev()).toBe(masterBefore)
+    expect(localRev()).toBe(localBefore)
+    expectNothingWritten()
+
+    // the lock was released, so later writes still work
+    expect(await put("dir/other")).not.toBe(masterBefore)
+  }
+
+  test.each(["linkedDir/new", "linkedDir"])(
+    "reject file write %s through a symlinked directory and leave the outside files untouched",
+    async (path) => {
+      await expectFileWriteRejected(path, () => {
+        expect(fse.readFileSync(`${outsideTargetDir}/sub/secret.json`, "utf-8")).toBe(
+          '{ "outside": true }'
+        )
+        expect(fse.readFileSync(`${outsideTargetDir}/notes.txt`, "utf-8")).toBe("outside notes")
+        expect(fse.existsSync(`${outsideTargetDir}/new.json`)).toBe(false)
+        expect(fse.existsSync(`${outsideTargetDir}/index.json`)).toBe(false)
+      })
+    }
+  )
+
+  test("reject file write through a symlinked directory resolving into a dot entry", async () => {
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+    await expectFileWriteRejected("dotLink/refs", () => {
+      expect(refsBefore.length).toBeGreaterThan(0)
+      expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+      expect(fse.existsSync(`${repo.path}/.git/refs.json`)).toBe(false)
+    })
+  })
+
+  test.each(["dir/linked", "dir/linkedIdx"])(
+    "reject file write %s to a symlinked file and leave its target untouched",
+    async (path) => {
+      await expectFileWriteRejected(path, () => {
+        expect(fse.readFileSync(`${outsideDir}/secret.json`, "utf-8")).toBe('{ "outside": true }')
+      })
+    }
+  )
+
+  test("reject file write to a dangling symlink and create no file at its target", async () => {
+    await expectFileWriteRejected("dir/dangling", () => {
+      expect(fse.existsSync(`${outsideDir}/missing.json`)).toBe(false)
+    })
+  })
+
+  test("accept file write through a symlinked directory resolving inside", async () => {
+    const hash = await put("insideLink/new")
+
+    expect(JSON.parse(gitShow(`${hash}:dir/new.json`))).toEqual({ n: 1 })
   })
 })
 
@@ -887,6 +973,50 @@ describe("replace file with node layouts", () => {
       // the lock was released, so later writes still work
       const hash = await put("flat")
       expect(hash).not.toBe(masterBefore)
+    }
+  )
+
+  // checks the files before the next write, whose checkout would remove untracked ones
+  const expectRejectedWithoutCommit = async (path, expectNothingWritten) => {
+    const masterBefore = originRev("master")
+    const localBefore = git("rev-parse", "HEAD")
+
+    const error = await put(path).catch((e) => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.httpCode).toBe(400)
+    expect(error.message).toBe(`Invalid path: '${path}'`)
+    expect(originRev("master")).toBe(masterBefore)
+    expect(git("rev-parse", "HEAD")).toBe(localBefore)
+    expectNothingWritten()
+
+    // the lock was released, so later writes still work
+    expect(await put("flat")).not.toBe(masterBefore)
+  }
+
+  test.each([
+    ["../<sibling>/x", (sibling) => `../${sibling}/x`],
+    ["a/../../<sibling>/x", (sibling) => `a/../../${sibling}/x`],
+    ["..", () => ".."],
+  ])(
+    "reject path %s that escapes the working directory with 400 and create no commit",
+    async (_, toPath) => {
+      // a sibling of the working directory, as both are created in the same temp directory
+      const siblingDir = createTempDir()
+      const path = toPath(nodePath.basename(siblingDir))
+
+      await expectRejectedWithoutCommit(path, () => {
+        expect(fse.existsSync(`${siblingDir}/x.json`)).toBe(false)
+      })
+    }
+  )
+
+  test.each([".git/foo", ".git/refs/heads/evil", ".hidden", "dir/.hidden"])(
+    "reject path %s with a dot segment with 400 and create no commit",
+    async (path) => {
+      await expectRejectedWithoutCommit(path, () => {
+        expect(fse.existsSync(`${repo.path}/${path}.json`)).toBe(false)
+      })
     }
   )
 })
