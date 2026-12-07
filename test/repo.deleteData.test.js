@@ -319,6 +319,30 @@ describe("Delete Data with confined paths", () => {
   )
 
   test.each([
+    ["file", "", "linkedDir/sub/secret"],
+    ["directory", "", "linkedDir/sub"],
+    ["directory", "", "dotLink/refs"],
+  ])(
+    "%s with an absolute name stays below the tree and is a no-op: path '%s', name '<workdir>/%s'",
+    async (method, path, name) => {
+      const masterBefore = originRev()
+      const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+      // an absolute name through a symlinked directory that the tree would resolve
+      expect(await del(method, path, `${repo.path}/${name}`)).toBe(masterBefore)
+
+      expect(originRev()).toBe(masterBefore)
+      expect(localRev()).toBe(masterBefore)
+      expect(refsBefore.length).toBeGreaterThan(0)
+      expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+      expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+      expectOutsideUntouched()
+      expect(fse.lstatSync(`${repo.path}/linkedDir`).isSymbolicLink()).toBe(true)
+      expect(fse.lstatSync(`${repo.path}/dotLink`).isSymbolicLink()).toBe(true)
+    }
+  )
+
+  test.each([
     ["directory", "", "linkedDir", "linkedDir", "linkedDir"],
     ["directory", "", "insideLink", "insideLink", "insideLink"],
     ["file", "dir", "linked", "dir/linked", "dir/linked.json"],

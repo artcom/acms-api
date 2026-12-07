@@ -242,8 +242,10 @@ function resolveDeleteTarget(workdir, path, name, suffix) {
 
   confineToWorkdir(workdir, requested)
 
-  // resolve strips trailing separators, which would make lstat and rimraf follow a symlink
-  const target = nodePath.resolve(workdir, `${requested}${suffix}`)
+  // join keeps an absolute name below workdir like the checks above, resolve alone would make it
+  // a new root; resolve then strips trailing separators, which would make lstat and rimraf follow
+  // a symlink
+  const target = nodePath.resolve(nodePath.join(workdir, `${requested}${suffix}`))
   // a trailing separator would make the target a dot file like x/.json
   if (!isConfinedRelativePath(nodePath.relative(workdir, target))) {
     throw invalidPathError(requested)

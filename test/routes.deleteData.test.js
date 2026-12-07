@@ -156,6 +156,34 @@ describe("DELETE routes", () => {
   })
 
   test.each([
+    ["/master", { file: "<workdir>/linkedDir/sub/secret" }],
+    ["/master", { directory: "<workdir>/linkedDir/sub" }],
+    ["/master", { directory: "<workdir>/dotLink/refs" }],
+    ["/master/<workdir>/linkedDir/sub", { file: "secret" }],
+    ["/master/<workdir>/dotLink", { directory: "refs" }],
+  ])("delete %s with %j stays below the tree and is a no-op", async (url, body) => {
+    // repo.path is absolute, so <workdir> in the URL gives a leading '//' in the path
+    const withWorkdir = (value) => value && value.replace("<workdir>", repo.path)
+    const before = originRev()
+    const refsBefore = fse.readdirSync(`${repo.path}/.git/refs`)
+
+    const response = await del(withWorkdir(url), {
+      file: withWorkdir(body.file),
+      directory: withWorkdir(body.directory),
+    })
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Git-Commit-Hash")).toBe(before)
+    expect(originRev()).toBe(before)
+    expect(refsBefore.length).toBeGreaterThan(0)
+    expect(fse.readdirSync(`${repo.path}/.git/refs`)).toEqual(refsBefore)
+    expect(fse.existsSync(`${repo.path}/.git/config`)).toBe(true)
+    expect(fse.readFileSync(`${outsideDir}/sub/secret.json`, "utf-8")).toBe('{ "outside": true }')
+    expect(fse.lstatSync(`${repo.path}/linkedDir`).isSymbolicLink()).toBe(true)
+    expect(fse.lstatSync(`${repo.path}/dotLink`).isSymbolicLink()).toBe(true)
+  })
+
+  test.each([
     ["/master", { directory: "insideLink/" }, "insideLink/", "insideLink"],
     ["/master", { directory: "insideLink//" }, "insideLink//", "insideLink"],
     ["/master", { directory: "dir/up/" }, "dir/up/", "dir/up"],
