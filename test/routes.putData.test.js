@@ -39,13 +39,18 @@ describe("PUT routes", () => {
   // sends path as is, unlike fetch, which removes dot segments before sending
   const rawRequest = (method, path, body) =>
     new Promise((resolve, reject) => {
+      const data = JSON.stringify(body)
       const request = http.request(
         {
           host: "127.0.0.1",
           port: server.address().port,
           path,
           method,
-          headers: { "Content-Type": "application/json" },
+          // a DELETE body is only sent with an explicit length
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(data),
+          },
         },
         (response) => {
           let text = ""
@@ -61,7 +66,7 @@ describe("PUT routes", () => {
         }
       )
       request.on("error", reject)
-      request.end(JSON.stringify(body))
+      request.end(data)
     })
   const rawPut = (path, body) => rawRequest("PUT", path, body)
   const rawDelete = (path, body) => rawRequest("DELETE", path, body)
