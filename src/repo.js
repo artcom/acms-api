@@ -136,13 +136,13 @@ module.exports = class Repo {
 
   async deleteFile(parentVersion, updateBranch, path, author, file) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(`${this.repo.workdir()}${path}/${file}.json`)
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, file, ".json"))
     )
   }
 
   async deleteDirectory(parentVersion, updateBranch, path, author, directory) {
     return this.change(parentVersion, updateBranch, path, author, () =>
-      rimraf.sync(`${this.repo.workdir()}${path}/${directory}`)
+      rimraf.sync(resolveDeleteTarget(this.repo.workdir(), path, directory, ""))
     )
   }
 
@@ -222,6 +222,31 @@ function resolveFileTarget(workdir, path) {
   const targetStat = lstatOrNull(target)
   if (targetStat && targetStat.isSymbolicLink()) {
     throw invalidPathError(path)
+  }
+
+  return target
+}
+
+// Returns the file or directory a delete of name in path removes, name plus suffix.
+// Throws 400 like confineToWorkdir for a target it rejects, for the root and for a symlinked target.
+function resolveDeleteTarget(workdir, path, name, suffix) {
+  // a template literal keeps coercing a non-string name as before
+  const requested = path === "" || path === "." ? `${name}` : `${path}/${name}`
+  if (nodePath.relative(workdir, nodePath.join(workdir, requested)) === "") {
+    throw invalidPathError(requested)
+  }
+
+  confineToWorkdir(workdir, requested)
+
+  const target = nodePath.join(workdir, `${requested}${suffix}`)
+  // a trailing separator would make the target a dot file like x/.json
+  if (!isConfinedRelativePath(nodePath.relative(workdir, target))) {
+    throw invalidPathError(requested)
+  }
+  // refuse deleting a symlinked file, also a dangling one
+  const targetStat = lstatOrNull(target)
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw invalidPathError(requested)
   }
 
   return target
