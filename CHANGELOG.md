@@ -7,11 +7,13 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - `PUT /:parentVersion/path` with `fileContent` can no longer write outside the working tree, into a dot entry like `.git`, or through a symlink. A path with `..` (also URL-encoded), a dot segment, a symlinked directory that points outside the tree or into a dot entry, or a symlinked target file is rejected with status `400` and `Invalid path: '<path>'`; no commit is created. A symlinked directory that resolves inside the tree still works.
+- `DELETE /:parentVersion/path` with `file` or `directory` can no longer delete outside the working tree, a dot entry like `.git`, or the whole tree. A path, `file` or `directory` with `..` that leaves the tree (also URL-encoded), a dot segment, a symlinked directory that points outside the tree or into a dot entry, or a `directory` that resolves to the root is rejected with status `400` and `Invalid path: '<path>'`; nothing is deleted and no commit is created. A symlinked directory that resolves inside the tree still works.
 
 ### Changed
 
 - `PUT /:parentVersion/path` with `files` to a rejected target path (`Invalid path: '<path>'`) now answers `400` instead of `500`. Rejected file keys (`Invalid file path`) still answer `500`.
 - `PUT /:parentVersion/path` with `fileContent` to a path that is itself a symlink is rejected with status `400` and no commit, even when the symlink points inside the tree. 4.1.0 wrote through it.
+- `DELETE /:parentVersion/path` of a `file` or `directory` that is itself a symlink is rejected with status `400` and no commit, even when the symlink points inside the tree. 4.1.0 removed the link.
 
 ## 4.1.0 - 2026-12-07
 
