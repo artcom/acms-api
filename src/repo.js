@@ -331,21 +331,36 @@ function delay(time) {
 }
 
 async function getCommitForUpdateBranch(repo, reference) {
-  return repo.getReferenceCommit(`refs/remotes/origin/${reference}`).catch(() => {
-    throw new Error("Invalid or missing update branch")
+  return repo.getReferenceCommit(`refs/remotes/origin/${reference}`).catch((cause) => {
+    const error = new Error("Invalid or missing update branch")
+    if (cause.errno === Git.Error.CODE.ENOTFOUND || cause.errno === Git.Error.CODE.EINVALIDSPEC) {
+      error.httpCode = 400
+    }
+    throw error
   })
 }
 
+const FULL_HASH = /^[0-9a-f]{40}$/i
+
 // Resolves version to a commit, a branch name wins over a commit hash.
+// nodegit's getCommit only accepts full hashes, so any other version is not found.
 async function resolveVersion(repo, version) {
   try {
     const commit = await repo.getReferenceCommit(`refs/remotes/origin/${version}`)
     return { commit, isBranch: true }
   } catch (error) {
+    const notFound = new Error(`Branch or commit not found: '${version}'`)
+    if (!FULL_HASH.test(version)) {
+      notFound.httpCode = 404
+      throw notFound
+    }
     try {
       return { commit: await repo.getCommit(version), isBranch: false }
     } catch (commitError) {
-      throw new Error(`Branch or commit not found: '${version}'`)
+      if (commitError.errno === Git.Error.CODE.ENOTFOUND) {
+        notFound.httpCode = 404
+      }
+      throw notFound
     }
   }
 }
