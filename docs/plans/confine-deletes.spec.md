@@ -26,7 +26,8 @@
 - Error message names the requested path joined with `file` or `directory` (no `.json` suffix), so a bad `file` is visible in it. Status `400`, same as writes.
 - Deleting a symlink itself is rejected even when it stays inside the tree. This follows the issue ("symlinked targets") and the write routes; it is a change from 4.1.0, where `rimraf` removed the link.
 - A target that does not exist keeps working as a no-op (no commit, `parentCommit` hash returned), as before.
-- No change to the request body, the routes, `rimraf` use for valid deletes, merge behaviour or other statuses.
+- `rimraf` expands globs (`{.git,zz}`, `*`, `[d]ir`) in the path it gets, past every check. Delete with glob expansion off, so `file` and `directory` are literal names; a name with glob characters that does not exist is a no-op, as before. Valid deletes stay the same.
+- No change to the request body, the routes, merge behaviour or other statuses.
 - CHANGELOG entry under `## Unreleased` next to the #21 entries (4.1.1); README `DELETE` section gets one sentence on rejected paths.
 - Not in scope: reads (`GET`), `updateBranch` validation, who may reach the API.
 
