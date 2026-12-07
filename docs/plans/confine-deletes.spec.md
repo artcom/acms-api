@@ -7,7 +7,7 @@
 
 ### Done when
 - `DELETE /master/dir` with `{ file: "nestedFile1" }` or `{ directory: "sub" }` on a normal tree → deleted and committed exactly as before (also nested `directory: "a/b"`, also through a symlinked directory that resolves inside the tree).
-- `DELETE` whose URL path escapes the tree (`..`, `..%2F<sibling>%2Fx`, `%2e%2e%2F...`, `a/../../x`), `file` or `directory` with `../` → `400`, error `Invalid path: '<path>'`, no `Git-Commit-Hash`, no commit, no ref moved, files outside the clone untouched.
+- `DELETE` whose URL path escapes the tree (`..`, `..%2F<sibling>%2Fx`, `%2e%2e%2F...`, `a/../../x`), `file` or `directory` with a `../` that leaves the tree → `400`, error `Invalid path: '<path>'`, no `Git-Commit-Hash`, no commit, no ref moved, files outside the clone untouched.
 - `DELETE` of a dot entry (`.git`, `.git/refs`, `.hidden`, `dir/.hidden`, `file: ".hidden"`, `file: "x/"`) → `400`, `.git` intact.
 - `DELETE` through a symlinked directory that points outside the tree or into a dot entry (e.g. `dotLink`) → `400`, target files untouched.
 - `DELETE` of a path that is itself a symlink (file or directory, dangling or pointing inside) → `400`, the link stays.
