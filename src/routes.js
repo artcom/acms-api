@@ -30,7 +30,7 @@ module.exports = function routes(repo, log) {
       response.setHeader("Git-Commit-Hash", commitHash)
       response.json(data)
     } catch (error) {
-      log.error({ error })
+      log.error("Get request failed", { error })
       response.status(error.httpCode || 500).json({ error: error.message })
     }
   }
@@ -47,10 +47,13 @@ module.exports = function routes(repo, log) {
         updateBranch = "master",
       } = JSON.parse(replaceValuesWithVariables(body))
 
-      log.info(
-        { providedAuthor, ip, parentVersion, providedPath, updateBranch },
-        "Put request received",
-      )
+      log.info("Put request received", {
+        providedAuthor,
+        ip,
+        parentVersion,
+        providedPath,
+        updateBranch,
+      })
 
       const { dir, base } = Path.parse(providedPath)
       const path = Path.join(dir, base)
@@ -76,7 +79,7 @@ module.exports = function routes(repo, log) {
       response.setHeader("Git-Commit-Hash", commitHash)
       response.end()
     } catch (error) {
-      log.error({ error })
+      log.error("Put request failed", { error })
       response.status(error.httpCode || 500).json({ error: error.message })
     }
   }
@@ -88,10 +91,13 @@ module.exports = function routes(repo, log) {
 
       const { author: providedAuthor, directory, file, updateBranch = "master" } = JSON.parse(body)
 
-      log.info(
-        { providedAuthor, ip, parentVersion, providedPath, updateBranch },
-        "Delete request received",
-      )
+      log.info("Delete request received", {
+        providedAuthor,
+        ip,
+        parentVersion,
+        providedPath,
+        updateBranch,
+      })
 
       const { dir, base } = Path.parse(providedPath)
       const path = Path.join(dir, base)
@@ -117,7 +123,7 @@ module.exports = function routes(repo, log) {
       response.setHeader("Git-Commit-Hash", commitHash)
       response.end()
     } catch (error) {
-      log.error({ error })
+      log.error("Delete request failed", { error })
       response.status(error.httpCode || 500).json({ error: error.message })
     }
   }

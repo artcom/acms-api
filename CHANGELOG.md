@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file. The format is b
 
 - `@artcom/logger` updated from 1.6.0 to 2.0.0. The log output of acms-api is unchanged.
 
+### Fixed
+
+- Log lines now show their message text, and error lines show the error `message`, `stack` and `httpCode` under `error` instead of `{}`.
+- The retry line of the initial clone shows the failure reason as `error`.
+- Starting without `REPO_URI` logs a `critical` line and exits with code 1 instead of failing with a `TypeError`.
+
 ## 4.1.1 - 2026-12-07
 
 ### Fixed
