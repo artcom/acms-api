@@ -15,6 +15,7 @@ describe("routes with unknown refs", () => {
   let originRepoDirCopy
   let masterCommitHash
   let repo
+  let log
   let server
   let baseUrl
 
@@ -62,7 +63,7 @@ describe("routes with unknown refs", () => {
     repo = new Repo(originRepoDirCopy, createTempDir())
     await repo.init()
 
-    const log = { info: jest.fn(), error: jest.fn() }
+    log = { info: jest.fn(), error: jest.fn() }
     const app = express()
     app.use(express.text({ type: "application/json" }))
     app.use("/", routes(repo, log))
@@ -212,5 +213,22 @@ describe("routes with unknown refs", () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: BAD_UPDATE_BRANCH })
+  })
+
+  test("GET logs the request and, for an unknown version, the failure with the error", async () => {
+    const response = await send("GET", "/doesnotexist")
+
+    expect(response.status).toBe(404)
+    expect(log.info).toHaveBeenCalledTimes(1)
+    expect(log.info).toHaveBeenCalledWith("Get request received", {
+      ip: expect.any(String),
+      version: "doesnotexist",
+      path: "",
+      listFiles: false,
+    })
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith("Get request failed", {
+      error: expect.objectContaining({ message: NOT_FOUND("doesnotexist"), httpCode: 404 }),
+    })
   })
 })
