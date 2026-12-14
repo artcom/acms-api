@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 4.2.0 - 2026-12-14
 
 ### Changed
 
@@ -12,7 +12,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - Log output changes: each line's text is now its `message` field, and error lines show the error as an object with `message`, `stack` and `httpCode` (where set) under `error` instead of `{}`.
 - The retry line of the initial clone shows the failure reason as `error`.
-- Starting without `REPO_URI` logs a `critical` line and exits with code 1 instead of failing with a `TypeError`. `log.fatal` is gone in `@artcom/logger` 2.0.0; `critical` replaces it.
+- Starting without `REPO_URI` logs a `critical` line and exits with code 1 instead of failing with a `TypeError`. The old `log.fatal` call never existed in `@artcom/logger`; `critical` replaces it.
 
 ## 4.1.1 - 2026-12-07
 
