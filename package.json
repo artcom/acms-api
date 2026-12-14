@@ -17,7 +17,7 @@
     "node": "~18.20"
   },
   "dependencies": {
-    "@artcom/logger": "^1.6.0",
+    "@artcom/logger": "2.0.0",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "express": "^4.22.3",
