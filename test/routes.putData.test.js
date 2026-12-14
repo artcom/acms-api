@@ -16,6 +16,7 @@ describe("PUT routes", () => {
   let originRepoDirCopy
   let masterCommitHash
   let repo
+  let log
   let server
   let baseUrl
 
@@ -102,7 +103,7 @@ describe("PUT routes", () => {
     repo = new Repo(originRepoDirCopy, createTempDir())
     await repo.init()
 
-    const log = { info: jest.fn(), error: jest.fn() }
+    log = { info: jest.fn(), error: jest.fn() }
     const app = express()
     app.use(express.text({ type: "application/json" }))
     app.use("/", routes(repo, log))
@@ -312,5 +313,28 @@ describe("PUT routes", () => {
     const next = await del("/master", { file: "rootFile" })
     expect(next.status).toBe(200)
     expect(originRev("master")).toBe(next.headers.get("Git-Commit-Hash"))
+  })
+
+  test("logs the request with the message first and flat meta", async () => {
+    const response = await put("/master/rootFile", { fileContent: { foo: "baz" } })
+
+    expect(response.status).toBe(200)
+    expect(log.info).toHaveBeenCalledWith("Put request received", {
+      providedAuthor: undefined,
+      ip: expect.any(String),
+      parentVersion: "master",
+      providedPath: "rootFile",
+      updateBranch: "master",
+    })
+  })
+
+  test("logs a failed request with the message first and the error", async () => {
+    const response = await put("/master", { files: { rootFile: { foo: "baz" } } })
+
+    expect(response.status).toBe(409)
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith("Put request failed", {
+      error: expect.objectContaining({ message: EXPECTED_ERROR, httpCode: 409 }),
+    })
   })
 })

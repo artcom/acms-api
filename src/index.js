@@ -33,7 +33,7 @@ async function main() {
   const repoUri = process.env.REPO_URI
 
   if (!repoUri) {
-    log.fatal("REPO_URI environment variable must be set")
+    log.critical("REPO_URI environment variable must be set")
     process.exit(1)
   }
 
@@ -59,6 +59,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  log.error({ error }, "Failed to start server")
+  log.error("Failed to start server", { error })
   process.exit(1)
 })

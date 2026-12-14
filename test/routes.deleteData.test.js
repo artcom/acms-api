@@ -12,6 +12,7 @@ describe("DELETE routes", () => {
   let originRepoDirCopy
   let outsideDir
   let repo
+  let log
   let server
   let baseUrl
 
@@ -76,7 +77,7 @@ describe("DELETE routes", () => {
     repo = new Repo(originRepoDirCopy, createTempDir())
     await repo.init()
 
-    const log = { info: jest.fn(), error: jest.fn() }
+    log = { info: jest.fn(), error: jest.fn() }
     const app = express()
     app.use(express.text({ type: "application/json" }))
     app.use("/", routes(repo, log))
@@ -250,5 +251,28 @@ describe("DELETE routes", () => {
     expect(fse.existsSync(`${repo.path}/dir/other.json`)).toBe(true)
     expect(fse.lstatSync(`${repo.path}/linkedDir`).isSymbolicLink()).toBe(true)
     expect(fse.lstatSync(`${repo.path}/insideLink`).isSymbolicLink()).toBe(true)
+  })
+
+  test("logs the request with the message first and flat meta", async () => {
+    const response = await del("/master/dir", { file: "nestedFile1" })
+
+    expect(response.status).toBe(200)
+    expect(log.info).toHaveBeenCalledWith("Delete request received", {
+      providedAuthor: undefined,
+      ip: expect.any(String),
+      parentVersion: "master",
+      providedPath: "dir",
+      updateBranch: "master",
+    })
+  })
+
+  test("logs a failed request with the message first and the error", async () => {
+    const response = await del("/master", { directory: "linkedDir" })
+
+    expect(response.status).toBe(400)
+    expect(log.error).toHaveBeenCalledTimes(1)
+    expect(log.error).toHaveBeenCalledWith("Delete request failed", {
+      error: expect.objectContaining({ message: "Invalid path: 'linkedDir'", httpCode: 400 }),
+    })
   })
 })

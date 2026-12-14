@@ -49,7 +49,7 @@ module.exports = class Repo {
         this.repo = await Git.Clone.clone(this.uri, this.path, { fetchOpts: this.fetchOpts })
         return this.repo
       } catch (error) {
-        log.info(`Query failed. Retrying in ${QUERY_RETRY_DELAY}ms...`, error.message)
+        log.info(`Query failed. Retrying in ${QUERY_RETRY_DELAY}ms...`, { error: error.message })
         await delay(QUERY_RETRY_DELAY)
       }
     }
