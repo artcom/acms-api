@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- `@artcom/logger` updated from 1.6.0 to 2.0.0. The log output of acms-api is unchanged: it only logs at `info` and `error` level.
+- `@artcom/logger` updated from 1.6.0 to 2.0.0. The log output of acms-api is unchanged.
 
 ## 4.1.1 - 2026-12-07
 
